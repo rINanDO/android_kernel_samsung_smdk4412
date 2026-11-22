@@ -66,7 +66,11 @@ static ssize_t power_supply_show_property(struct device *dev,
 	ssize_t ret = 0;
 	struct power_supply *psy = dev_get_drvdata(dev);
 	const ptrdiff_t off = attr - power_supply_attrs;
-	union power_supply_propval value;
+	/*
+	 * Some Samsung drivers read intval as a selector (0 = default
+	 * value), so never hand them stack garbage.
+	 */
+	union power_supply_propval value = { .intval = 0 };
 
 	if (off == POWER_SUPPLY_PROP_TYPE)
 		value.intval = psy->type;
