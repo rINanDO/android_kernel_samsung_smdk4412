@@ -181,6 +181,7 @@ struct mfc_free_buffer {
 };
 
 void mfc_print_buf(void);
+void mfc_get_free_info(int port, unsigned int *total, unsigned int *largest);
 
 int mfc_init_buf(void);
 void mfc_final_buf(void);
