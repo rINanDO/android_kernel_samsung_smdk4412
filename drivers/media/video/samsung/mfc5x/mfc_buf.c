@@ -437,12 +437,32 @@ static unsigned long mfc_get_free_buf(unsigned int size, int align, int port)
 			kfree(match);
 		}
 	} else {
-		mfc_err("no suitable free node in mfc buffer\n");
+		mfc_err("no suitable free node in mfc buffer (size %u, port %d)\n",
+			size, port);
 
 		return 0;
 	}
 
 	return addr;
+}
+
+/* Total and largest free space of a memory port, for a decoder to check
+ * before it starts whether its buffers will fit. */
+void mfc_get_free_info(int port, unsigned int *total, unsigned int *largest)
+{
+	struct mfc_free_buffer *free;
+
+	*total = 0;
+	*largest = 0;
+
+	if (port < 0 || port >= mfc_mem_count())
+		return;
+
+	list_for_each_entry(free, &mfc_free_head[port], list) {
+		*total += free->size;
+		if (free->size > *largest)
+			*largest = free->size;
+	}
 }
 
 int mfc_init_buf(void)

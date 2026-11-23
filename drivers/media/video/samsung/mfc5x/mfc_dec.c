@@ -685,6 +685,11 @@ static int set_dpbs(struct mfc_inst_ctx *ctx)
 	dec_ctx->chromasize = ALIGN(ctx->width + 16, ALIGN_W) * ALIGN((ctx->height >> 1) + 4, ALIGN_H);
 	dec_ctx->chromasize = ALIGN(dec_ctx->chromasize, ALIGN_8KB);
 
+	mfc_info("%dx%d: %d DPBs (%d + %d extra), luma %u chroma %u\n",
+		 ctx->width, ctx->height, dec_ctx->numtotaldpb,
+		 dec_ctx->nummindpb, dec_ctx->numextradpb,
+		 dec_ctx->lumasize, dec_ctx->chromasize);
+
 	for (i = 0; i < dec_ctx->numtotaldpb; i++) {
 		/*
 		 * allocate chroma buffer
@@ -780,6 +785,11 @@ static int h264_set_dpbs(struct mfc_inst_ctx *ctx)
 
 	h264->mvsize = ALIGN(ctx->width, ALIGN_W) * ALIGN(ctx->height >> 2, ALIGN_H);
 	h264->mvsize = ALIGN(h264->mvsize, ALIGN_8KB);
+
+	mfc_info("H.264 %dx%d: %d DPBs (%d + %d extra), luma %u chroma %u mv %u\n",
+		 ctx->width, ctx->height, dec_ctx->numtotaldpb,
+		 dec_ctx->nummindpb, dec_ctx->numextradpb,
+		 dec_ctx->lumasize, dec_ctx->chromasize, h264->mvsize);
 
 	for (i = 0; i < dec_ctx->numtotaldpb; i++) {
 		/*

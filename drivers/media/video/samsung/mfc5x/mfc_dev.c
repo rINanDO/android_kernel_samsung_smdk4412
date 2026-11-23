@@ -928,6 +928,18 @@ static long mfc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&dev->lock);
 		break;
 
+	case IOCTL_MFC_GET_FREE_MEM:
+		mutex_lock(&dev->lock);
+		for (i = 0; i < MFC_FREE_MEM_PORTS; i++)
+			mfc_get_free_info(i, &in_param.args.free_mem.total[i],
+					  &in_param.args.free_mem.largest[i]);
+		mutex_unlock(&dev->lock);
+
+		in_param.ret_code = MFC_OK;
+		ret = 0;
+
+		break;
+
 	case IOCTL_MFC_GET_MMAP_SIZE:
 		if (mfc_chk_inst_state(mfc_ctx, INST_STATE_CREATE) < 0) {
 			mfc_err("IOCTL_MFC_GET_MMAP_SIZE invalid state: \
