@@ -66,6 +66,20 @@ static struct device *exynos_ion_dev;
 
 static int orders[] = {PAGE_SHIFT + 8, PAGE_SHIFT + 4, PAGE_SHIFT, 0};
 
+/*
+ * Large chunks are only taken when they are free already. A failed order-8
+ * or order-4 request with reclaim allowed woke kswapd at that order: highmem,
+ * fragmented by zram's compressed pages, never has such a block free, so
+ * kswapd kept lumpy-reclaiming the whole zone, swapping out every app while
+ * hundreds of MB were free, for each buffer allocated. Order-0 pages are
+ * allocated with reclaim as before.
+ */
+#define ION_HIGH_ORDER_GFP	((GFP_HIGHUSER | __GFP_COMP | __GFP_NOWARN | \
+				  __GFP_NORETRY | __GFP_NOMEMALLOC | \
+				  __GFP_NO_KSWAPD) & ~__GFP_WAIT)
+#define ION_ORDER0_GFP		(GFP_HIGHUSER | __GFP_COMP | __GFP_NOWARN | \
+				  __GFP_NORETRY)
+
 static inline phys_addr_t *get_imbufs_and_free(int idx,
 		phys_addr_t *lv0imbufs, phys_addr_t **lv1pimbufs,
 		phys_addr_t ***lv2ppimbufs)
@@ -123,9 +137,9 @@ static int ion_exynos_heap_allocate(struct ion_heap *heap,
 			continue;
 		}
 
-		page = alloc_pages(GFP_HIGHUSER | __GFP_COMP |
-						__GFP_NOWARN | __GFP_NORETRY,
-						*cur_order - PAGE_SHIFT);
+		page = alloc_pages(*cur_order > PAGE_SHIFT ?
+					ION_HIGH_ORDER_GFP : ION_ORDER0_GFP,
+					*cur_order - PAGE_SHIFT);
 		if (!page) {
 			cur_order++;
 			continue;
