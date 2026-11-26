@@ -66,6 +66,16 @@ static int lowmem_minfree_size = 4;
 static struct task_struct *lowmem_deathpending;
 static int lmk_fast_run = 1;
 
+/*
+ * Cached apps (oom_score_adj 900 and up, CACHED_APP_MIN_ADJ) are also killed
+ * when the page cache without mapped pages is below their minfree level.
+ * Mapped pages hold the code of running apps and can't be dropped without
+ * being read back right away; with them counted as free cache, the cache
+ * stayed far above the minfree levels while a dozen cached apps were kept
+ * in swap, and the system froze for seconds paging them in and out.
+ */
+#define LOWMEM_CACHED_ADJ 900
+
 static unsigned long lowmem_deathpending_timeout;
 
 #define lowmem_print(level, x...)			\
@@ -98,7 +108,8 @@ static struct task_struct *pick_last_task(void);
 #endif
 
 void tune_lmk_zone_param(struct zonelist *zonelist, int classzone_idx,
-					int *other_free, int *other_file)
+					int *other_free, int *other_file,
+					int *other_mapped)
 {
 	struct zone *zone;
 	struct zoneref *zoneref;
@@ -116,6 +127,9 @@ void tune_lmk_zone_param(struct zonelist *zonelist, int classzone_idx,
 				*other_file -= zone_page_state(zone,
 							       NR_FILE_PAGES)
 					      - zone_page_state(zone, NR_SHMEM);
+			if (other_mapped != NULL)
+				*other_mapped -= zone_page_state(zone,
+							       NR_FILE_MAPPED);
 		} else if (zone_idx < classzone_idx) {
 			if (zone_watermark_ok(zone, 0, 0, classzone_idx, 0))
 				*other_free -=
@@ -127,7 +141,8 @@ void tune_lmk_zone_param(struct zonelist *zonelist, int classzone_idx,
 	}
 }
 
-void tune_lmk_param(int *other_free, int *other_file, struct shrink_control *sc)
+void tune_lmk_param(int *other_free, int *other_file, int *other_mapped,
+		    struct shrink_control *sc)
 {
 	gfp_t gfp_mask;
 	struct zone *preferred_zone;
@@ -151,10 +166,10 @@ void tune_lmk_param(int *other_free, int *other_file, struct shrink_control *sc)
 			  balance_gap, 0, 0))) {
 		if (lmk_fast_run)
 			tune_lmk_zone_param(zonelist, classzone_idx, other_free,
-				       other_file);
+				       other_file, other_mapped);
 		else
 			tune_lmk_zone_param(zonelist, classzone_idx, other_free,
-				       NULL);
+				       NULL, NULL);
 
 		if (zone_watermark_ok(preferred_zone, 0, 0, _ZONE, 0))
 			*other_free -=
@@ -166,7 +181,7 @@ void tune_lmk_param(int *other_free, int *other_file, struct shrink_control *sc)
 			     "ofree %d, %d\n", *other_free, *other_file);
 	} else {
 		tune_lmk_zone_param(zonelist, classzone_idx, other_free,
-			       other_file);
+			       other_file, other_mapped);
 
 		lowmem_print(4, "lowmem_shrink tunning for others ofree %d, "
 			     "%d\n", *other_free, *other_file);
@@ -193,6 +208,8 @@ static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 #endif
 	int other_file = global_page_state(NR_FILE_PAGES) -
 						global_page_state(NR_SHMEM);
+	int other_mapped = global_page_state(NR_FILE_MAPPED);
+	int cache = 0;
 
 	/*
 	 * If we already have a death outstanding, then
@@ -205,7 +222,7 @@ static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 	    time_before_eq(jiffies, lowmem_deathpending_timeout))
 		return 0;
 
-	tune_lmk_param(&other_free, &other_file, sc);
+	tune_lmk_param(&other_free, &other_file, &other_mapped, sc);
 
 	if (lowmem_adj_size < array_size)
 		array_size = lowmem_adj_size;
@@ -213,7 +230,10 @@ static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 		array_size = lowmem_minfree_size;
 	for (i = 0; i < array_size; i++) {
 		minfree = lowmem_minfree[i];
-		if (other_free < minfree && other_file < minfree) {
+		cache = other_file;
+		if (lowmem_adj[i] >= LOWMEM_CACHED_ADJ)
+			cache -= other_mapped;
+		if (other_free < minfree && cache < minfree) {
 			min_score_adj = lowmem_adj[i];
 			break;
 		}
@@ -296,7 +316,7 @@ static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 			     selected_oom_score_adj,
 			     selected_tasksize * (long)(PAGE_SIZE / 1024),
 			     current->comm, current->pid,
-			     other_file * (long)(PAGE_SIZE / 1024),
+			     cache * (long)(PAGE_SIZE / 1024),
 			     minfree * (long)(PAGE_SIZE / 1024),
 			     min_score_adj,
 			     other_free * (long)(PAGE_SIZE / 1024));
