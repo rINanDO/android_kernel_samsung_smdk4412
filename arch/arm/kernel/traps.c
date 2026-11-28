@@ -449,6 +449,33 @@ static int bad_syscall(int n, struct pt_regs *regs)
 	return regs->ARM_r0;
 }
 
+/*
+ * Flush [start, end) one page at a time, faulting each page in first.
+ *
+ * A cache maintenance operation on an address that isn't mapped aborts
+ * with WnR set, so the fault handler treats it as a write. On a mapping
+ * without VM_WRITE, such as the executable view of a JIT code cache, the
+ * fault is refused, and v7_coherent_user_range() then skips the rest of
+ * the range: the I-cache of the following pages, which may hold freshly
+ * written code, is never invalidated and stale instructions run. Reading
+ * a byte of each page first maps it, so the flush can't fault there.
+ */
+static inline void __do_cache_op(unsigned long start, unsigned long end)
+{
+	while (start < end) {
+		unsigned long chunk = min(PAGE_SIZE - (start & ~PAGE_MASK),
+					  end - start);
+		unsigned char tmp;
+
+		if (fatal_signal_pending(current))
+			return;
+		if (!__get_user(tmp, (unsigned char __user *)start))
+			flush_cache_user_range(start, start + chunk);
+		cond_resched();
+		start += chunk;
+	}
+}
+
 static inline void
 do_cache_op(unsigned long start, unsigned long end, int flags)
 {
@@ -467,7 +494,7 @@ do_cache_op(unsigned long start, unsigned long end, int flags)
 			end = vma->vm_end;
 
 		up_read(&mm->mmap_sem);
-		flush_cache_user_range(start, end);
+		__do_cache_op(start, end);
 		return;
 	}
 	up_read(&mm->mmap_sem);
