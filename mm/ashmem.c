@@ -229,13 +229,19 @@ static ssize_t ashmem_read(struct file *file, char __user *buf,
 		goto out;
 	}
 
-	ret = asma->file->f_op->read(asma->file, buf, len, pos);
-	if (ret < 0) {
-		goto out;
-	}
+	mutex_unlock(&ashmem_mutex);
 
-	/** Update backing file pos, since f_ops->read() doesn't */
-	asma->file->f_pos = *pos;
+	/*
+	 * Read without ashmem_mutex: the copy to user space can fault and
+	 * take mmap_sem, while ashmem_mmap() takes ashmem_mutex under
+	 * mmap_sem. asma->file never changes once set and lives until
+	 * ashmem_release().
+	 */
+	ret = asma->file->f_op->read(asma->file, buf, len, pos);
+	if (ret >= 0)
+		/** Update backing file pos, since f_ops->read() doesn't */
+		asma->file->f_pos = *pos;
+	return ret;
 
 out:
 	mutex_unlock(&ashmem_mutex);
@@ -405,24 +411,27 @@ out:
 	return ret;
 }
 
+/*
+ * set_name() and get_name() copy the name to and from user space outside
+ * ashmem_mutex. The copy can fault and take mmap_sem, while ashmem_mmap()
+ * takes ashmem_mutex under mmap_sem: holding the mutex across the copy
+ * deadlocks against an mmap() in another thread of the same process.
+ */
 static int set_name(struct ashmem_area *asma, void __user *name)
 {
+	char local_name[ASHMEM_NAME_LEN];
 	int ret = 0;
 
+	if (unlikely(copy_from_user(local_name, name, ASHMEM_NAME_LEN)))
+		return -EFAULT;
+	local_name[ASHMEM_NAME_LEN - 1] = '\0';
+
 	mutex_lock(&ashmem_mutex);
-
 	/* cannot change an existing mapping's name */
-	if (unlikely(asma->file)) {
+	if (unlikely(asma->file))
 		ret = -EINVAL;
-		goto out;
-	}
-
-	if (unlikely(copy_from_user(asma->name + ASHMEM_NAME_PREFIX_LEN,
-				    name, ASHMEM_NAME_LEN)))
-		ret = -EFAULT;
-	asma->name[ASHMEM_FULL_NAME_LEN-1] = '\0';
-
-out:
+	else
+		strcpy(asma->name + ASHMEM_NAME_PREFIX_LEN, local_name);
 	mutex_unlock(&ashmem_mutex);
 
 	return ret;
@@ -430,28 +439,27 @@ out:
 
 static int get_name(struct ashmem_area *asma, void __user *name)
 {
-	int ret = 0;
+	char local_name[ASHMEM_NAME_LEN];
+	size_t len;
 
 	mutex_lock(&ashmem_mutex);
 	if (asma->name[ASHMEM_NAME_PREFIX_LEN] != '\0') {
-		size_t len;
-
 		/*
 		 * Copying only `len', instead of ASHMEM_NAME_LEN, bytes
 		 * prevents us from revealing one user's stack to another.
 		 */
 		len = strlen(asma->name + ASHMEM_NAME_PREFIX_LEN) + 1;
-		if (unlikely(copy_to_user(name,
-				asma->name + ASHMEM_NAME_PREFIX_LEN, len)))
-			ret = -EFAULT;
+		memcpy(local_name, asma->name + ASHMEM_NAME_PREFIX_LEN, len);
 	} else {
-		if (unlikely(copy_to_user(name, ASHMEM_NAME_DEF,
-					  sizeof(ASHMEM_NAME_DEF))))
-			ret = -EFAULT;
+		len = sizeof(ASHMEM_NAME_DEF);
+		memcpy(local_name, ASHMEM_NAME_DEF, len);
 	}
 	mutex_unlock(&ashmem_mutex);
 
-	return ret;
+	if (unlikely(copy_to_user(name, local_name, len)))
+		return -EFAULT;
+
+	return 0;
 }
 
 /*
