@@ -102,11 +102,22 @@ mali_dvfs_table mali_dvfs[MALI_DVFS_STEPS]={
 			/* step 3 */{440  ,1000000	,1025000   ,85   , 90},
 			/* step 4 */{533  ,1000000	,1075000   ,95   ,100} };
 #else
-			/* step 0 */{100  ,1000000	, 950000   ,0   , 85},
-			/* step 1 */{160  ,1000000	, 950000   ,80   ,90},
-			/* step 2 */{267  ,1000000	,1000000   ,80   ,100},
+			/*
+			 * Utilization is sampled every 100 ms and the clock moves
+			 * one step per sample. With the stock 85%/90% up and 80%
+			 * down thresholds a short UI animation (opening the shade)
+			 * never got past 160 MHz, as frames alternate between CPU
+			 * and GPU work and the GPU is rarely 90% busy. Step up
+			 * earlier and hold the higher clock longer.
+			 */
+			/* step 0 */{100  ,1000000	, 950000   ,0   , 50},
+			/* step 1 */{160  ,1000000	, 950000   ,30   ,60},
+			/* step 2 */{267  ,1000000	,1000000   ,40   ,100},
  };
 #endif
+
+/* Number of entries in mali_dvfs, for gpu_clock_control and gpu_voltage_control */
+const unsigned int mali_dvfs_steps = MALI_DVFS_STEPS;
 
 #ifdef EXYNOS4_ASV_ENABLED
 #define ASV_LEVEL     12	/* ASV0, 1, 11 is reserved */
@@ -817,7 +828,17 @@ static unsigned int decideNextStatus(unsigned int utilization)
 	if (mali_dvfs_control == 0 && level == get_mali_dvfs_status()) {
 		if (utilization > (int)(255 * mali_dvfs[maliDvfsStatus.currentStep].upthreshold / 100) &&
 				level < MALI_DVFS_STEPS - 1) {
+#ifdef CONFIG_CPU_EXYNOS4210
+			/*
+			 * Go straight to the top clock: stepping through 160 MHz
+			 * takes another 100 ms sample, and the first frames of a
+			 * short animation are the ones that miss their deadline.
+			 * The usual down steps still bring the clock back.
+			 */
+			level = MALI_DVFS_STEPS - 1;
+#else
 			level++;
+#endif
 #if 0 /* this prevents the usage of 5th step -gm */
 			if ((samsung_rev() < EXYNOS4412_REV_2_0) && 3 == get_mali_dvfs_status()) {
 				level=get_mali_dvfs_status();
