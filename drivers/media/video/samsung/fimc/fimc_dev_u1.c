@@ -476,6 +476,13 @@ static inline void fimc_irq_cap(struct fimc_control *ctrl)
 	}
 #endif
 	fimc_hwset_clear_irq(ctrl);
+
+	/*
+	 * Digital zoom: set the window and scaler for the next frame. Before
+	 * the overflow check, so a smaller zoom can end an overflow.
+	 */
+	fimc_capture_update_crop(ctrl);
+
 	if (fimc_hwget_overflow_state(ctrl))
 		return;
 

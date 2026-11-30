@@ -24,6 +24,7 @@
 #include <plat/media.h>
 #include <plat/clock.h>
 #include <plat/fimc.h>
+#include <plat/regs-fimc.h>
 #include <linux/delay.h>
 #include <mach/cpufreq.h>
 
@@ -311,16 +312,69 @@ static int fimc_camera_get_jpeg_memsize(struct fimc_control *ctrl)
 }
 
 
+static DEFINE_SPINLOCK(fimc_crop_lock);
+
+/* Largest digital zoom upscale: DEN / NUM = 2.4x */
+#define FIMC_CROP_MAX_UPSCALE_NUM	5
+#define FIMC_CROP_MAX_UPSCALE_DEN	12
+
+/*
+ * Digital zoom: the crop is a part of the camera window, which the scaler
+ * scales to the output size. Returns false (and the whole window) when no
+ * valid crop is set.
+ */
+static bool fimc_capture_get_window(struct fimc_control *ctrl,
+				    struct v4l2_rect *r)
+{
+	struct v4l2_rect *win = &ctrl->cam->window;
+	struct v4l2_rect c = ctrl->cap->crop;
+
+	*r = *win;
+
+	/* FIMC1 has its own window offsets (see fimc_hwset_camera_offset) */
+	if (ctrl->id == FIMC1 || c.width <= 0 || c.height <= 0)
+		return false;
+
+	if (c.left < 0 || c.top < 0 ||
+	    c.left + c.width > win->width || c.top + c.height > win->height)
+		return false;
+
+	r->left = win->left + c.left;
+	r->top = win->top + c.top;
+	r->width = c.width;
+	r->height = c.height;
+	return true;
+}
+
+static void fimc_capture_hwset_window(struct fimc_control *ctrl,
+				      struct v4l2_rect *r)
+{
+	struct s3c_platform_camera *cam = ctrl->cam;
+	u32 cfg;
+
+	cfg = readl(ctrl->regs + S3C_CIWDOFST);
+	cfg &= ~(S3C_CIWDOFST_WINHOROFST_MASK | S3C_CIWDOFST_WINVEROFST_MASK);
+	cfg |= S3C_CIWDOFST_WINHOROFST(r->left);
+	cfg |= S3C_CIWDOFST_WINVEROFST(r->top);
+	cfg |= S3C_CIWDOFST_WINOFSEN;
+	writel(cfg, ctrl->regs + S3C_CIWDOFST);
+
+	cfg = S3C_CIWDOFST2_WINHOROFST2(cam->width - r->width - r->left);
+	cfg |= S3C_CIWDOFST2_WINVEROFST2(cam->height - r->height - r->top);
+	writel(cfg, ctrl->regs + S3C_CIWDOFST2);
+}
+
 static int fimc_capture_scaler_info(struct fimc_control *ctrl)
 {
 	struct fimc_scaler *sc = &ctrl->sc;
-	struct v4l2_rect *window = &ctrl->cam->window;
+	struct v4l2_rect window;
 	int tx, ty, sx, sy;
 	struct s3c_platform_fimc *pdata = to_fimc_plat(ctrl->dev);
 	int rot = 0;
 
-	sx = window->width;
-	sy = window->height;
+	fimc_capture_get_window(ctrl, &window);
+	sx = window.width;
+	sy = window.height;
 
 	sc->real_width = sx;
 	sc->real_height = sy;
@@ -335,7 +389,9 @@ static int fimc_capture_scaler_info(struct fimc_control *ctrl)
 		ty = ctrl->cap->fmt.height;
 	}
 
-	fimc_warn("%s: CamOut (%d, %d), TargetOut (%d, %d)\n", __func__, sx, sy, tx, ty);
+	if (!in_interrupt())
+		fimc_warn("%s: CamOut (%d, %d), TargetOut (%d, %d)\n",
+			  __func__, sx, sy, tx, ty);
 
 	if (sx <= 0 || sy <= 0) {
 		fimc_err("%s: invalid source size\n", __func__);
@@ -1720,14 +1776,83 @@ int fimc_g_crop_capture(void *fh, struct v4l2_crop *a)
 int fimc_s_crop_capture(void *fh, struct v4l2_crop *a)
 {
 	struct fimc_control *ctrl = fh;
+	unsigned long flags;
 
 	fimc_dbg("%s\n", __func__);
 
+	if (!ctrl->cap) {
+		fimc_err("%s: No capture device.\n", __func__);
+		return -ENODEV;
+	}
+
+	/* The scaler needs an even window; 0x0 turns digital zoom off */
+	if (a->c.width < 0 || a->c.height < 0 || (a->c.width & 1) ||
+	    (a->c.height & 1) || (a->c.left & 1) || (a->c.top & 1))
+		return -EINVAL;
+
+	/*
+	 * Upscaling makes FIMC write several output lines per camera line.
+	 * At 1080p it overflows on every frame from about 2.5x, and at 4x the
+	 * whole phone hung, so refuse more than FIMC_CROP_MAX_UPSCALE.
+	 */
+	if (a->c.width > 0 && a->c.height > 0) {
+		int rot = fimc_mapping_rot_flip(ctrl->cap->rotate,
+						ctrl->cap->flip);
+		u32 tx = (rot & FIMC_ROT) ? ctrl->cap->fmt.height :
+					    ctrl->cap->fmt.width;
+		u32 ty = (rot & FIMC_ROT) ? ctrl->cap->fmt.width :
+					    ctrl->cap->fmt.height;
+
+		if (a->c.width * FIMC_CROP_MAX_UPSCALE_DEN <
+				tx * FIMC_CROP_MAX_UPSCALE_NUM ||
+		    a->c.height * FIMC_CROP_MAX_UPSCALE_DEN <
+				ty * FIMC_CROP_MAX_UPSCALE_NUM) {
+			fimc_err("%s: crop %dx%d for %dx%d is above %d.%dx\n",
+				 __func__, a->c.width, a->c.height, tx, ty,
+				 FIMC_CROP_MAX_UPSCALE_DEN / FIMC_CROP_MAX_UPSCALE_NUM,
+				 (FIMC_CROP_MAX_UPSCALE_DEN * 10 /
+				  FIMC_CROP_MAX_UPSCALE_NUM) % 10);
+			return -ERANGE;
+		}
+	}
+
 	mutex_lock(&ctrl->v4l2_lock);
+	spin_lock_irqsave(&fimc_crop_lock, flags);
 	ctrl->cap->crop = a->c;
+	/* While streaming, the next frame start irq sets the hardware */
+	if (ctrl->status == FIMC_STREAMON)
+		ctrl->cap->crop_pending = 1;
+	spin_unlock_irqrestore(&fimc_crop_lock, flags);
 	mutex_unlock(&ctrl->v4l2_lock);
 
 	return 0;
+}
+
+/*
+ * Called from the capture irq, which comes at frame start: the shadow
+ * registers have just been loaded for this frame, so the new window and
+ * scaler ratios take effect together at the next one.
+ */
+void fimc_capture_update_crop(struct fimc_control *ctrl)
+{
+	struct fimc_capinfo *cap = ctrl->cap;
+	struct v4l2_rect window;
+
+	if (!cap || !cap->crop_pending)
+		return;
+
+	spin_lock(&fimc_crop_lock);
+	if (cap->crop_pending && cap->fmt.pixelformat != V4L2_PIX_FMT_JPEG) {
+		cap->crop_pending = 0;
+		if (fimc_capture_get_window(ctrl, &window))
+			fimc_capture_hwset_window(ctrl, &window);
+		else
+			fimc_hwset_camera_offset(ctrl);
+		fimc_capture_scaler_info(ctrl);
+		fimc_hwset_prescaler(ctrl, &ctrl->sc);
+		fimc_hwset_scaler(ctrl, &ctrl->sc);
+	}
+	spin_unlock(&fimc_crop_lock);
 }
 
 int fimc_start_capture(struct fimc_control *ctrl)
@@ -1939,8 +2064,18 @@ int fimc_streamon_capture(void *fh)
 	fimc_hwset_enable_lastend(ctrl);
 
 	if (cap->fmt.pixelformat != V4L2_PIX_FMT_JPEG) {
+		struct v4l2_rect window;
+		unsigned long flags;
+
 		fimc_hwset_camera_source(ctrl);
-		fimc_hwset_camera_offset(ctrl);
+
+		spin_lock_irqsave(&fimc_crop_lock, flags);
+		if (fimc_capture_get_window(ctrl, &window))
+			fimc_capture_hwset_window(ctrl, &window);
+		else
+			fimc_hwset_camera_offset(ctrl);
+		cap->crop_pending = 0;
+		spin_unlock_irqrestore(&fimc_crop_lock, flags);
 
 		fimc_capture_scaler_info(ctrl);
 		fimc_hwset_prescaler(ctrl, &ctrl->sc);

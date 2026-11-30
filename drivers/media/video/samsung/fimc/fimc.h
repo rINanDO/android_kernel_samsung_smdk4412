@@ -283,7 +283,10 @@ struct fimc_buf_set {
 /* for capture device */
 struct fimc_capinfo {
 	struct v4l2_cropcap	cropcap;
+	/* digital zoom: part of the camera window, 0x0 for all of it */
 	struct v4l2_rect	crop;
+	/* the frame start irq writes a new crop to the hardware */
+	int			crop_pending;
 	struct v4l2_pix_format	fmt;
 	struct v4l2_mbus_framefmt mbus_fmt;
 	struct fimc_buf_set	bufs[FIMC_CAPBUFS];
@@ -619,6 +622,7 @@ extern int fimc_dma_alloc(struct fimc_control *ctrl, struct fimc_buf_set *bs, in
 extern void fimc_dma_free(struct fimc_control *ctrl, struct fimc_buf_set *bs, int i);
 extern u32 fimc_mapping_rot_flip(u32 rot, u32 flip);
 extern int fimc_get_scaler_factor(u32 src, u32 tar, u32 *ratio, u32 *shift);
+extern void fimc_capture_update_crop(struct fimc_control *ctrl);
 extern void fimc_get_nv12t_size(int img_hres, int img_vres,
 					int *y_size, int *cb_size);
 extern int fimc_hwget_number_of_bits(u32 framecnt_seq);
