@@ -22,7 +22,7 @@
 
 #define MIN_VOLTAGE_GPU  500000
 #define MAX_VOLTAGE_GPU 1300000
-#define MALI_STEPS 5
+#define MAX_MALI_STEPS 5
 
 typedef struct mali_dvfs_tableTag{
     unsigned int clock;
@@ -32,38 +32,44 @@ typedef struct mali_dvfs_tableTag{
     unsigned int upthreshold;
 }mali_dvfs_table;
 
-extern mali_dvfs_table mali_dvfs[MALI_STEPS];
-
-unsigned int gv[MALI_STEPS];
+/* MALI_DVFS_STEPS entries: 3 on the 4210, so don't assume 5 */
+extern mali_dvfs_table mali_dvfs[];
+extern const unsigned int mali_dvfs_steps;
 
 static ssize_t gpu_voltage_show(struct device *dev, struct device_attribute *attr, char *buf) {
-        return sprintf(buf, "Step1: %d\nStep2: %d\nStep3: %d\nStep4: %d\nStep5: %d\n",
-                       mali_dvfs[0].vol, mali_dvfs[1].vol,mali_dvfs[2].vol, mali_dvfs[3].vol, mali_dvfs[4].vol);
+        unsigned int i;
+        ssize_t len = 0;
+
+        for (i = 0; i < mali_dvfs_steps; i++)
+                len += sprintf(buf + len, "Step%u: %u\n", i + 1, mali_dvfs[i].vol);
+        return len;
 }
 
 static ssize_t gpu_voltage_store(struct device *dev, struct device_attribute *attr, const char *buf,
                                                                         size_t count) {
-        unsigned int ret = -EINVAL;
-        int i = 0;
+        int gv[MAX_MALI_STEPS];
+        unsigned int i, steps = mali_dvfs_steps;
+        int ret;
+
+        if (steps > MAX_MALI_STEPS)
+                return -EINVAL;
 
         ret = sscanf(buf, "%d %d %d %d %d", &gv[0], &gv[1], &gv[2], &gv[3], &gv[4]);
-        if(ret!=MALI_STEPS) return -EINVAL;
+        if (ret != (int)steps)
+                return -EINVAL;
 
         /* safety floor and ceiling - netarchy */
-        for( i = 0; i < MALI_STEPS; i++ ) {
-                if (gv[i] < MIN_VOLTAGE_GPU) {
-                    gv[i] = MIN_VOLTAGE_GPU;
-                }
-                else if (gv[i] > MAX_VOLTAGE_GPU) {
-                    gv[i] = MAX_VOLTAGE_GPU;
-                }
-                if(ret==MALI_STEPS)
-                    mali_dvfs[i].vol=gv[i];
+        for (i = 0; i < steps; i++) {
+                if (gv[i] < MIN_VOLTAGE_GPU)
+                        gv[i] = MIN_VOLTAGE_GPU;
+                else if (gv[i] > MAX_VOLTAGE_GPU)
+                        gv[i] = MAX_VOLTAGE_GPU;
+                mali_dvfs[i].vol = gv[i];
         }
         return count;
 }
 
-static DEVICE_ATTR(gpu_control, S_IRUGO | S_IWUGO, gpu_voltage_show, gpu_voltage_store);
+static DEVICE_ATTR(gpu_control, S_IRUGO | S_IWUSR, gpu_voltage_show, gpu_voltage_store);
 
 static struct attribute *gpu_voltage_control_attributes[] = {
         &dev_attr_gpu_control.attr,
