@@ -407,7 +407,8 @@ static long Si4709_ioctl(struct file *filp, unsigned int ioctl_cmd,
 			debug("Si4709_IOC_RDS_DATA_GET called\n");
 
 			ret = (long)Si4709_dev_RDS_data_get(&data);
-			if (ret < 0)
+			/* -EAGAIN: no new group yet, which polling hits all the time */
+			if (ret < 0 && ret != -EAGAIN)
 				error("Si4709_IOC_RDS_DATA_GET failed\n");
 			else if (copy_to_user(argp, (void *)&data,
 					      sizeof(data)))

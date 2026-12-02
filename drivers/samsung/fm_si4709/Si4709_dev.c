@@ -1862,7 +1862,8 @@ int Si4709_dev_RDS_data_get(struct radio_data_t *data)
 
 	/*If No New RDS Data is available return error */
 	if (RDS_Buffer_Index_read == RDS_Buffer_Index_write) {
-		error("No_New_RDS_Data_is_available");
+		/* An empty buffer is normal: the app polls for new groups */
+		debug_rds("No_New_RDS_Data_is_available");
 		ret = i2c_read(READCHAN);
 		if (ret < 0)
 			error("Si4709_dev_RDS_data_get i2c_read 1 failed");
@@ -1876,7 +1877,7 @@ int Si4709_dev_RDS_data_get(struct radio_data_t *data)
 					(u32) data->curr_rssi);
 		}
 		mutex_unlock(&(Si4709_dev.lock));
-		return -1;
+		return -EAGAIN;
 	}
 	ret = i2c_read(READCHAN);
 
