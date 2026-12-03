@@ -144,6 +144,14 @@ struct td {
 	u32				interval;
 	u32				used_total_bus_time;
 
+	/* Split transactions (full/low-speed device behind a high-speed hub):
+	 * split_compl is set after the hub accepted the start-split, so the
+	 * channel next does the complete-split; split_nyet counts the NYETs
+	 * of the complete-split. */
+	bool				split_compl;
+	u32				split_nyet;
+	u32				split_frame;
+
 	/* the private data can be used by S3C6400Interface. */
 	void				*td_private;
 };

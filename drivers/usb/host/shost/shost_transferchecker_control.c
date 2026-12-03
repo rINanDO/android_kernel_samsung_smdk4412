@@ -80,6 +80,12 @@ static u8 process_xfercompl_on_control(struct td *result_td, struct hc_info *hci
 	switch (result_td->standard_dev_req_info.conrol_transfer_stage) {
 
 	case SETUP_STAGE:
+		/* Every data stage starts with DATA1. The toggle stored by
+		 * the last packet of the previous request's data stage
+		 * (each split packet is its own channel run) must not
+		 * carry over. */
+		result_td->parent_ed_p->ed_status.control_data_toggle.data =
+			DATA1;
 		if (result_td->standard_dev_req_info.is_data_stage)
 			result_td->standard_dev_req_info.
 				conrol_transfer_stage = DATA_STAGE;

@@ -463,6 +463,13 @@ static int init_ed(struct ed *init_ed,
 
 			init_ed->ed_desc.interval = interval;
 
+			/* Behind a high-speed hub the bus runs at high speed
+			 * and the frame number counts microframes, while the
+			 * interval of a full/low-speed endpoint is in frames. */
+			if (f_is_do_split)
+				init_ed->ed_desc.interval =
+					min(interval * 8, 255);
+
 		} else if (init_ed->ed_desc.dev_speed == HIGH_SPEED_OTG) {
 
 			u8	count = 0;
@@ -481,6 +488,11 @@ static int init_ed(struct ed *init_ed,
 
 		init_ed->ed_desc.sched_frame =
 			(SCHEDULE_SLOT+oci_get_frame_num())&HFNUM_MAX_FRNUM;
+		/* split: start at microframe 0, see update_frame_number() */
+		if (f_is_do_split)
+			init_ed->ed_desc.sched_frame =
+				(init_ed->ed_desc.sched_frame + 7) & ~7 &
+				HFNUM_MAX_FRNUM;
 		ref_periodic_transfer++;
 	}
 

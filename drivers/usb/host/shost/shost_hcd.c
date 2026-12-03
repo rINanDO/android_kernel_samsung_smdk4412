@@ -521,9 +521,8 @@ static int s5pc110_otghcd_urb_enqueue(struct usb_hcd *hcd,
 				}
 				hub_addr = (u8)(urb->dev->tt->hub->devnum);
 			}
-
-			if (urb->dev->tt->multi)
-				hub_addr = 0x80;
+			/* A multi-TT hub still has its own address; the port
+			 * picks the TT. */
 		}
 		otg_dbg(OTG_DBG_OTGHCDI_HCD,
 			"dev_spped =%d, hub_port=%d, hub_addr=%d\n",
