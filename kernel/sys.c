@@ -111,10 +111,12 @@ EXPORT_SYMBOL(fs_overflowuid);
 EXPORT_SYMBOL(fs_overflowgid);
 
 /*
- * this indicates whether you can reboot with ctrl-alt-del: the default is yes
+ * this indicates whether you can reboot with ctrl-alt-del. The default is
+ * no: on Android a USB keyboard's Ctrl-Alt-Del would restart the phone at
+ * once, without syncing; init gets a SIGINT instead, which it ignores.
  */
 
-int C_A_D = 1;
+int C_A_D = 0;
 struct pid *cad_pid;
 EXPORT_SYMBOL(cad_pid);
 
