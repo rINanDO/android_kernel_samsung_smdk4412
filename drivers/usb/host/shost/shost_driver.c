@@ -372,6 +372,29 @@ struct platform_driver s5pc110_otg_driver = {
  * attributes defined for the device and driver in the special sysfs file
  * system.
  */
+/*
+ * A hub on the OTG port must not autosuspend: suspending its root port
+ * makes this controller report a disconnect, so the hub drops off the bus
+ * about 2 s after it was plugged in with nothing attached, and a device
+ * plugged into it later is never seen.
+ */
+static int s5pc110_otg_usb_notify(struct notifier_block *nb,
+		unsigned long action, void *data)
+{
+	struct usb_device *udev = data;
+
+	if (action == USB_DEVICE_ADD && g_pUsbHcd &&
+			udev->bus == &g_pUsbHcd->self && udev->parent &&
+			udev->descriptor.bDeviceClass == USB_CLASS_HUB)
+		usb_disable_autosuspend(udev);
+
+	return NOTIFY_OK;
+}
+
+static struct notifier_block s5pc110_otg_usb_nb = {
+	.notifier_call = s5pc110_otg_usb_notify,
+};
+
 static int __init s5pc110_otg_module_init(void)
 {
 	int	ret_val = 0;
@@ -383,7 +406,9 @@ static int __init s5pc110_otg_module_init(void)
 	if (ret_val < 0) {
 		otg_err(OTG_DBG_OTGHCDI_DRIVER,
 			"platform_driver_register\n");
+		return ret_val;
 	}
+	usb_register_notify(&s5pc110_otg_usb_nb);
 	return ret_val;
 }
 
@@ -401,6 +426,7 @@ static void __exit s5pc110_otg_module_exit(void)
 {
 	otg_dbg(OTG_DBG_OTGHCDI_DRIVER,
 		"s3c_otg_module_exit\n");
+	usb_unregister_notify(&s5pc110_otg_usb_nb);
 	platform_driver_unregister(&s5pc110_otg_driver);
 }
 

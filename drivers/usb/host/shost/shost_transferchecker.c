@@ -186,6 +186,15 @@ static void update_frame_number(struct td *pResultTD)
 		&HFNUM_MAX_FRNUM) <= (HFNUM_MAX_FRNUM >> 1)) {
 		pResultTD->parent_ed_p->ed_desc.sched_frame = cur_frame_num;
 	}
+
+	/* A periodic start-split must go out early in a frame, so the hub
+	 * can do the full/low-speed transaction and hand over its result
+	 * before the frame ends; one late in the frame only ever gets NYET.
+	 * Start each one at microframe 0. */
+	if (pResultTD->parent_ed_p->ed_desc.is_do_split)
+		pResultTD->parent_ed_p->ed_desc.sched_frame =
+			(pResultTD->parent_ed_p->ed_desc.sched_frame + 7) &
+			~7 & HFNUM_MAX_FRNUM;
 }
 
 static void update_data_toggle(struct td *td, u8 toggle)
@@ -354,6 +363,71 @@ static void	update_nonperio_stransfer(struct td *parent_td)
 
 }
 
+/* A periodic complete-split is retried on NYET for up to one frame (8
+ * microframes) after the start-split: the hub keeps the result of a
+ * full/low-speed interrupt transaction only for a few microframes.
+ * Non-periodic results wait in the hub until fetched. */
+#define SPLIT_PERIODIC_UFRAMES		8
+#define SPLIT_NONPERIODIC_NYET_MAX	10000
+
+/*
+ * Handles the split part of a halted channel of a full/low-speed device
+ * behind a high-speed hub. Returns RE_TRANSMIT when the channel has to go
+ * on with the split (complete-split after an accepted start-split, or
+ * another complete-split after NYET); otherwise 0, and the transfer type's
+ * handler judges the result as for a transaction without split, with
+ * hcinfo adjusted where the split states differ.
+ */
+static u8 process_split_halt(struct td *td, struct hc_info *hcinfo)
+{
+	hcintn_t hcint = hcinfo->hc_int;
+	bool periodic = td->parent_ed_p->ed_desc.endpoint_type ==
+			INT_TRANSFER ||
+		td->parent_ed_p->ed_desc.endpoint_type == ISOCH_TRANSFER;
+
+	if (!hcint.b.chhltd)
+		return 0;
+
+	if (!td->split_compl) {
+		/* The hub accepted the start-split: fetch the result. */
+		if (hcint.b.ack && !hcint.b.xacterr && !hcint.b.stall &&
+				!hcint.b.nak) {
+			td->split_compl = true;
+			td->split_nyet = 0;
+			td->split_frame = oci_get_frame_num();
+			clear_ch_intr(td->cur_stransfer.alloc_chnum,
+					CH_STATUS_ALL);
+			return RE_TRANSMIT;
+		}
+		/* NAK (hub busy), STALL or a transaction error: as is. */
+		return 0;
+	}
+
+	if (hcint.b.nyet && !hcint.b.xfercompl && !hcint.b.xacterr &&
+			!hcint.b.stall && !hcint.b.nak &&
+			!hcint.b.datatglerr) {
+		/* The hub has no result yet. */
+		td->split_nyet++;
+		if (periodic ? ((oci_get_frame_num() - td->split_frame) &
+					HFNUM_MAX_FRNUM) < SPLIT_PERIODIC_UFRAMES :
+				td->split_nyet < SPLIT_NONPERIODIC_NYET_MAX) {
+			clear_ch_intr(td->cur_stransfer.alloc_chnum,
+					CH_STATUS_ALL);
+			return RE_TRANSMIT;
+		}
+		/* Missed it: count it as a NAK, so the transaction is tried
+		 * again from the start-split (an interrupt endpoint at its
+		 * next interval). */
+		hcinfo->hc_int.b.nyet = 0;
+		hcinfo->hc_int.b.nak = 1;
+	}
+
+	/* The complete-split ended the transaction; the next one starts
+	 * with a start-split again. */
+	td->split_compl = false;
+	return 0;
+}
+
 #include "shost_transferchecker_control.c"
 #include "shost_transferchecker_interrupt.c"
 #include "shost_transferchecker_bulk.c"
@@ -428,7 +502,13 @@ start_do_transfer_checker:
 		/* Gets the informationof channel to be interrupted. */
 		get_ch_info(&ch_info, do_try_cnt);
 
-		switch (done_td->parent_ed_p->ed_desc.endpoint_type) {
+		proc_result = 0;
+		if (done_td->parent_ed_p->ed_desc.is_do_split)
+			proc_result = process_split_halt(done_td, &ch_info);
+
+		if (proc_result)
+			;	/* the split goes on */
+		else switch (done_td->parent_ed_p->ed_desc.endpoint_type) {
 		case CONTROL_TRANSFER:
 			proc_result =
 				process_control_transfer(done_td, &ch_info);

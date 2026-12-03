@@ -376,8 +376,27 @@ static int oci_channel_init(u8 ch_num, struct stransfer *transfer)
 	gintmsk_t	gintmsk = {.d32 = 0};
 	hcchar_t		hcchar = {.d32 = 0};
 	hctsiz_t		hctsiz = {.d32 = 0};
+	u32		hcsplt = 0;
 
 	otg_dbg(OTG_DBG_OCI, "oci_channel_init\n");
+
+	/* A full/low-speed device behind a high-speed hub is reached with
+	 * split transactions: one packet per start-split/complete-split
+	 * pair, sent to the hub's transaction translator. */
+	if (transfer->ed_desc_p->is_do_split) {
+		struct td *split_td = (struct td *)transfer->parent_td;
+
+		if (transfer->buf_size > transfer->ed_desc_p->max_packet_size)
+			transfer->buf_size =
+				transfer->ed_desc_p->max_packet_size;
+		transfer->packet_cnt = 1;
+
+		hcsplt = HCSPLT_SPLTENA | HCSPLT_XACTPOS_ALL |
+			((transfer->ed_desc_p->hub_addr & 0x7f) << 7) |
+			(transfer->ed_desc_p->hub_port & 0x7f);
+		if (split_td->split_compl)
+			hcsplt |= HCSPLT_COMPSPLT;
+	}
 
 	/* Clear channel information */
 	write_reg_32(HCTSIZ(ch_num), 0);
@@ -385,6 +404,7 @@ static int oci_channel_init(u8 ch_num, struct stransfer *transfer)
 	write_reg_32(HCINTMSK(ch_num), 0);
 	write_reg_32(HCINT(ch_num), INT_ALL);/*write clear*/
 	write_reg_32(HCDMA(ch_num), 0);
+	write_reg_32(HCSPLT(ch_num), hcsplt);
 
 	/* enable host channel interrupt in GINTSTS */
 	gintmsk.b.hcintr = 1;
@@ -394,6 +414,11 @@ static int oci_channel_init(u8 ch_num, struct stransfer *transfer)
 	update_reg_32(HAINTMSK, intr_enable);
 	/* unmask the down level host channel interrupt in HCINT */
 	write_reg_32(HCINTMSK(ch_num), transfer->hc_reg.hc_int_msk.d32);
+	/* A split is judged only when the channel halts: the ACK of a
+	 * start-split must still be in HCINT then, so no separate ACK or
+	 * NAK interrupt may consume it first. */
+	if (transfer->ed_desc_p->is_do_split)
+		write_reg_32(HCINTMSK(ch_num), CH_STATUS_ChHltd);
 
 	/* Program the HCSIZn register with the endpoint characteristics for */
 	hctsiz.b.xfersize = transfer->buf_size;
@@ -414,6 +439,10 @@ static int oci_channel_init(u8 ch_num, struct stransfer *transfer)
 		uiFrameNum = oci_get_frame_num();
 
 		hcchar.b.oddfrm = (uiFrameNum % 2) ? 1 : 0;
+		/* A split goes in the next microframe: a complete-split
+		 * repeated within one microframe only gets more NYETs. */
+		if (transfer->ed_desc_p->is_do_split)
+			hcchar.b.oddfrm = (uiFrameNum % 2) ? 0 : 1;
 
 		/*
 		 * if transfer type is periodic transfer,
