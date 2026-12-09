@@ -3526,12 +3526,9 @@ static int max8997_muic_charger_cb(int cable_type)
 	connected_cable_type = cable_type;
 
 	if (!psy) {
-		pr_err("%s: fail to get battery ps\n", __func__);
-#if defined(CONFIG_MACH_Q1_BD)
+		/* sec_bat_initial_check() reports it once the battery is up */
+		pr_info("%s: no battery ps yet\n", __func__);
 		return 0;
-#else
-		return -ENODEV;
-#endif
 	}
 
 	switch (cable_type) {
@@ -4842,11 +4839,7 @@ static struct sec_bat_platform_data sec_bat_pdata = {
 	.adc_sub_table		= temper_table_ADC7,
 	.adc_sub_channel	= ADC_CH_TEMPERATURE_LCD,
 	.get_lpcharging_state	= sec_bat_get_lpcharging_state,
-#if defined(CONFIG_MACH_Q1_BD)
 	.initial_check		= sec_bat_initial_check,
-#else
-	.initial_check		= NULL,
-#endif
 };
 
 static struct platform_device sec_device_battery = {

@@ -3299,10 +3299,8 @@ static __devinit int sec_bat_probe(struct platform_device *pdev)
 	schedule_delayed_work(&info->vf_check_work, 0);
 #endif
 
-#if defined(CONFIG_MACH_Q1_BD)
 	if (pdata->initial_check)
 		pdata->initial_check();
-#endif
 
 	dev_info(info->dev, "%s: SEC Battery Driver Loaded\n", __func__);
 	return 0;
