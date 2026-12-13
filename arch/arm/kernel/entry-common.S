@@ -409,7 +409,10 @@ ENTRY(vector_swi)
 	tst	r10, #_TIF_SECCOMP
 	beq	1f
 	mov	r0, scno
-	bl	__secure_computing	
+	bl	syscall_seccomp
+	cmp	r0, #0				@ skip the syscall?
+	ldrne	r0, [sp, #S_R0 + S_OFF]		@ return what seccomp set
+	bne	ret_fast_syscall
 	add	r0, sp, #S_R0 + S_OFF		@ pointer to regs
 	ldmia	r0, {r0 - r3}			@ have to reload r0 - r3
 1:

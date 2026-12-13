@@ -22,6 +22,7 @@
 #include <linux/perf_event.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/regset.h>
+#include <linux/seccomp.h>
 
 #include <asm/pgtable.h>
 #include <asm/system.h>
@@ -923,6 +924,20 @@ long arch_ptrace(struct task_struct *child, long request,
 
 	return ret;
 }
+
+#ifdef CONFIG_SECCOMP
+/*
+ * Called from vector_swi for tasks with TIF_SECCOMP. The filters read the
+ * syscall number from thread_info, so store it first: syscall_trace() only
+ * does that for traced tasks. A non-zero return tells vector_swi to skip
+ * the syscall and return the r0 that seccomp left in the registers.
+ */
+asmlinkage int syscall_seccomp(int scno)
+{
+	current_thread_info()->syscall = scno;
+	return __secure_computing(scno);
+}
+#endif
 
 asmlinkage int syscall_trace(int why, struct pt_regs *regs, int scno)
 {
