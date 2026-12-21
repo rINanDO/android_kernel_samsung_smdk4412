@@ -1264,8 +1264,9 @@ static void report_input_data(struct mxt224_data *data)
 				 data->fingers[i].y);
 		input_report_abs(data->input_dev, ABS_MT_TOUCH_MAJOR,
 				 data->fingers[i].z);
+		/* Android takes a touch without pressure for a hovering finger */
 		input_report_abs(data->input_dev, ABS_MT_PRESSURE,
-				 data->fingers[i].w);
+				 max_t(int, data->fingers[i].w, 1));
 
 #ifdef _SUPPORT_SHAPE_TOUCH_
 		input_report_abs(data->input_dev, ABS_MT_COMPONENT,
