@@ -18,7 +18,8 @@
 #include <plat/devs.h>
 #include <plat/cpu.h>
 #include <plat/fimc.h>
-#ifdef CONFIG_USE_FIMC_CMA
+#if defined(CONFIG_USE_FIMC_CMA) || defined(CONFIG_USE_FIMC0_CMA) || \
+	defined(CONFIG_USE_FIMC2_CMA)
 #include <linux/dma-mapping.h>
 
 static u64 s3c_fimc_dmamask = DMA_BIT_MASK(32);
@@ -42,6 +43,12 @@ struct platform_device s3c_device_fimc0 = {
 	.id		= 0,
 	.num_resources	= ARRAY_SIZE(s3c_fimc0_resource),
 	.resource	= s3c_fimc0_resource,
+#ifdef CONFIG_USE_FIMC0_CMA
+	.dev		= {
+		.dma_mask		= &s3c_fimc_dmamask,
+		.coherent_dma_mask	= DMA_BIT_MASK(32),
+	},
+#endif
 };
 
 static struct s3c_platform_fimc default_fimc0_data __initdata = {
@@ -150,6 +157,12 @@ struct platform_device s3c_device_fimc2 = {
 	.id		= 2,
 	.num_resources	= ARRAY_SIZE(s3c_fimc2_resource),
 	.resource	= s3c_fimc2_resource,
+#ifdef CONFIG_USE_FIMC2_CMA
+	.dev		= {
+		.dma_mask		= &s3c_fimc_dmamask,
+		.coherent_dma_mask	= DMA_BIT_MASK(32),
+	},
+#endif
 };
 
 static struct s3c_platform_fimc default_fimc2_data __initdata = {

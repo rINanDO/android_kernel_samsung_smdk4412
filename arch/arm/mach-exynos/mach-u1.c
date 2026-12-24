@@ -54,6 +54,7 @@
 #include <linux/power_supply.h>
 #if defined(CONFIG_S5P_MEM_CMA)
 #include <linux/cma.h>
+#include <linux/dma-contiguous.h>
 #endif
 
 #include <asm/mach/arch.h>
@@ -7619,7 +7620,7 @@ static void __init exynos4_reserve_mem(void)
 			.start = 0,
 		},
 #endif
-#ifdef CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC0
+#if defined(CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC0) && !defined(CONFIG_USE_FIMC0_CMA)
 		{
 			.name = "fimc0",
 			.size = CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC0 * SZ_1K,
@@ -7635,7 +7636,7 @@ static void __init exynos4_reserve_mem(void)
 		},
 #endif
 #endif
-#ifdef CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC2
+#if defined(CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC2) && !defined(CONFIG_USE_FIMC2_CMA)
 		{
 			.name = "fimc2",
 			.size = CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC2 * SZ_1K,
@@ -7649,12 +7650,13 @@ static void __init exynos4_reserve_mem(void)
 			.start = 0,
 		},
 #endif
-#ifdef CONFIG_ION_EXYNOS_CONTIGHEAP_SIZE
+#if defined(CONFIG_ION_EXYNOS_CONTIGHEAP_SIZE) && !defined(CONFIG_ION_EXYNOS_CONTIGHEAP_CMA)
 		{
 			.name   = "ion",
 			.size   = CONFIG_ION_EXYNOS_CONTIGHEAP_SIZE * SZ_1K,
 		},
 #endif
+#ifndef CONFIG_USE_MFC_CMA
 #ifdef CONFIG_VIDEO_SAMSUNG_MEMSIZE_MFC1
 		{
 			.name = "mfc1",
@@ -7685,7 +7687,8 @@ static void __init exynos4_reserve_mem(void)
 			.start = 0,
 		},
 #endif
-#ifdef CONFIG_VIDEO_SAMSUNG_MEMSIZE_JPEG
+#endif /* !CONFIG_USE_MFC_CMA */
+#if defined(CONFIG_VIDEO_SAMSUNG_MEMSIZE_JPEG) && !defined(CONFIG_USE_JPEG_CMA)
 		{
 			.name = "jpeg",
 			.size = CONFIG_VIDEO_SAMSUNG_MEMSIZE_JPEG * SZ_1K,
@@ -7726,7 +7729,7 @@ static void __init exynos4_reserve_mem(void)
 #ifdef CONFIG_ION_EXYNOS
 		"ion-exynos=ion;"
 #endif
-#ifdef CONFIG_VIDEO_MFC5X
+#if defined(CONFIG_VIDEO_MFC5X) && !defined(CONFIG_USE_MFC_CMA)
 		"s3c-mfc/A=mfc0,mfc-secure;"
 		"s3c-mfc/B=mfc1,mfc-normal;"
 		"s3c-mfc/AB=mfc;"
@@ -7742,6 +7745,48 @@ static void __init exynos4_reserve_mem(void)
 	u1_reserve_bootloader_fb();
 	cma_set_defaults(regions, map);
 	exynos4_cma_region_reserve(regions, NULL);
+
+	/*
+	 * The areas are placed top-down in this order. The MFC addresses
+	 * every buffer as an offset from its own base (mfc_enc.c), so it has
+	 * to come last, below everything it reads: FIMC2 (camera recording
+	 * frames) right above it, then ION, FIMC0 and JPEG.
+	 */
+#ifdef CONFIG_USE_JPEG_CMA
+	/* JPEG codec buffers, claimed while /dev/s5p-jpeg is open */
+	if (dma_declare_contiguous(&s5p_device_jpeg.dev,
+			CONFIG_VIDEO_SAMSUNG_MEMSIZE_JPEG * SZ_1K, 0, 0))
+		pr_err("%s: no CMA area for the JPEG codec\n", __func__);
+#endif
+#ifdef CONFIG_USE_FIMC0_CMA
+	/* camera capture buffers, claimed while /dev/video0 is open */
+	if (dma_declare_contiguous(&s3c_device_fimc0.dev,
+			CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC0 * SZ_1K, 0, 0))
+		pr_err("%s: no CMA area for FIMC0\n", __func__);
+#endif
+#ifdef CONFIG_ION_EXYNOS_CONTIGHEAP_CMA
+	/* ION contiguous heap, each buffer taken when it is allocated */
+	if (dma_declare_contiguous(&exynos_device_ion.dev,
+			CONFIG_ION_EXYNOS_CONTIGHEAP_SIZE * SZ_1K, 0, 0))
+		pr_err("%s: no CMA area for the ION contig heap\n", __func__);
+#endif
+#ifdef CONFIG_USE_FIMC2_CMA
+	/* camera recording buffers, claimed while capture buffers exist */
+	if (dma_declare_contiguous(&s3c_device_fimc2.dev,
+			CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC2 * SZ_1K, 0, 0))
+		pr_err("%s: no CMA area for FIMC2\n", __func__);
+#endif
+#ifdef CONFIG_USE_MFC_CMA
+	/*
+	 * The MFC's two ports as one movable CMA area: apps can use it while
+	 * no codec instance is open, the driver claims it on first open and
+	 * gives it back on last close. Port A (firmware) comes first.
+	 */
+	if (dma_declare_contiguous(&s5p_device_mfc.dev,
+			(CONFIG_VIDEO_SAMSUNG_MEMSIZE_MFC0 +
+			 CONFIG_VIDEO_SAMSUNG_MEMSIZE_MFC1) * SZ_1K, 0, 0))
+		pr_err("%s: no CMA area for the MFC\n", __func__);
+#endif
 
 }
 #endif

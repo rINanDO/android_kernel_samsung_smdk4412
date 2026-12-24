@@ -22,6 +22,7 @@
 #include <plat/media.h>
 #endif
 #include "jpeg_mem.h"
+#include <linux/dma-contiguous.h>
 #include "jpeg_core.h"
 
 #if defined(CONFIG_S5P_SYSMMU_JPEG) && defined(CONFIG_S5P_VMEM)
@@ -46,6 +47,15 @@ int jpeg_init_mem(struct device *dev, unsigned int *base)
 	*base = (unsigned int)addr;
 #endif /* CONFIG_S5P_VMEM */
 #else
+#ifdef CONFIG_USE_JPEG_CMA
+	/* movable area: claimed in jpeg_open(), nothing to allocate here */
+	*base = dma_contiguous_get_base(dev);
+	if (!*base) {
+		printk("%s: no CMA area for the JPEG codec\n", __func__);
+		return -1;
+	}
+	return 0;
+#endif
 #ifdef CONFIG_S5P_MEM_CMA
 	/* CMA */
 	sprintf(cma_name, "jpeg");

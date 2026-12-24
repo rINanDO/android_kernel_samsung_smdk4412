@@ -35,6 +35,7 @@
 #include <linux/string.h>      /* str*() */
 
 #include <linux/cma.h>
+#include <linux/dma-contiguous.h>
 #include <linux/vmalloc.h>
 
 /*
@@ -295,7 +296,8 @@ bool cma_is_registered_region(phys_addr_t start, size_t size)
 
 			return true;
 	}
-	return false;
+	/* e.g. MFC frames while the MFC holds its movable area */
+	return dma_contiguous_range_in_use(start, size);
 }
 
 int __must_check cma_region_register(struct cma_region *reg)

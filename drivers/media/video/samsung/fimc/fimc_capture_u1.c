@@ -1249,6 +1249,10 @@ int fimc_reqbufs_capture(void *fh, struct v4l2_requestbuffers *b)
 			fimc_dma_free(ctrl, &ctrl->cap->bufs[i], 1);
 			fimc_dma_free(ctrl, &ctrl->cap->bufs[i], 2);
 		}
+#ifdef CONFIG_USE_FIMC2_CMA
+		if (ctrl->id == 2)
+			fimc2_cma_put(ctrl);
+#endif
 
 		mutex_unlock(&ctrl->v4l2_lock);
 		return 0;
@@ -1265,6 +1269,15 @@ int fimc_reqbufs_capture(void *fh, struct v4l2_requestbuffers *b)
 	}
 	fimc_free_buffers(ctrl);
 
+#ifdef CONFIG_USE_FIMC2_CMA
+	if (ctrl->id == 2) {
+		ret = fimc2_cma_claim(ctrl);
+		if (ret) {
+			mutex_unlock(&ctrl->v4l2_lock);
+			return ret;
+		}
+	}
+#endif
 	cap->nr_bufs = b->count;
 	if (pdata->hw_ver >= 0x51) {
 #if (defined(CONFIG_EXYNOS_DEV_PD) && defined(CONFIG_PM_RUNTIME))

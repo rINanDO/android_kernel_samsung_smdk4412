@@ -26,6 +26,7 @@
 #include <linux/bitops.h>
 #include <linux/pagemap.h>
 #include <linux/dma-mapping.h>
+#include <linux/dma-contiguous.h>
 
 #include <linux/miscdevice.h>
 #include <asm/pgtable.h>
@@ -422,6 +423,59 @@ static void ion_exynos_heap_destroy(struct ion_heap *heap)
 	kfree(heap);
 }
 
+#ifdef CONFIG_ION_EXYNOS_CONTIGHEAP_CMA
+/*
+ * The heap is a movable CMA area: apps use the pages that hold no buffer,
+ * each buffer is migrated free when it is allocated. Its pages may have
+ * belonged to an app a moment ago, so clear them, and flush the cache so
+ * the device and non-cached mappings see the zeros.
+ */
+static int ion_exynos_contig_heap_allocate(struct ion_heap *heap,
+					   struct ion_buffer *buffer,
+					   unsigned long len,
+					   unsigned long align,
+					   unsigned long flags)
+{
+	int count = PAGE_ALIGN(len) >> PAGE_SHIFT;
+	unsigned int order = get_order(max_t(unsigned long, align, PAGE_SIZE));
+	size_t size = count << PAGE_SHIFT;
+	struct page *page;
+	phys_addr_t phys;
+	void *va;
+
+	if (order > CONFIG_CMA_ALIGNMENT)
+		order = CONFIG_CMA_ALIGNMENT;
+
+	page = dma_alloc_from_contiguous(exynos_ion_dev, count, order);
+	if (!page) {
+		pr_err("%s: no 0x%x bytes free in the CMA area\n",
+		       __func__, size);
+		return -ENOMEM;
+	}
+	if (PageHighMem(page)) {
+		pr_err("%s: CMA area in highmem\n", __func__);
+		dma_release_from_contiguous(exynos_ion_dev, page, count);
+		return -ENOMEM;
+	}
+
+	phys = page_to_phys(page);
+	va = page_address(page);
+	memset(va, 0, size);
+	dmac_flush_range(va, va + size);
+	outer_flush_range(phys, phys + size);
+
+	buffer->priv_phys = phys;
+	buffer->flags = flags;
+	return 0;
+}
+
+static void ion_exynos_contig_heap_free(struct ion_buffer *buffer)
+{
+	dma_release_from_contiguous(exynos_ion_dev,
+				    phys_to_page(buffer->priv_phys),
+				    PAGE_ALIGN(buffer->size) >> PAGE_SHIFT);
+}
+#else
 static int ion_exynos_contig_heap_allocate(struct ion_heap *heap,
 					   struct ion_buffer *buffer,
 					   unsigned long len,
@@ -524,6 +578,7 @@ static void ion_exynos_contig_heap_free(struct ion_buffer *buffer)
 		(unsigned int)buffer->priv_phys, ret);
 #endif
 }
+#endif /* CONFIG_ION_EXYNOS_CONTIGHEAP_CMA */
 
 static int ion_exynos_contig_heap_phys(struct ion_heap *heap,
 				       struct ion_buffer *buffer,

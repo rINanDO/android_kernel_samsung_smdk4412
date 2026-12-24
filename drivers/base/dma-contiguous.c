@@ -31,6 +31,8 @@
 #include <linux/swap.h>
 #include <linux/mm_types.h>
 #include <linux/dma-contiguous.h>
+#include <linux/dma-mapping.h>
+#include <linux/delay.h>
 
 #ifndef SZ_1M
 #define SZ_1M (1 << 20)
@@ -200,6 +202,10 @@ static struct cma_reserved {
 } cma_reserved[MAX_CMA_AREAS] __initdata;
 static unsigned cma_reserved_count __initdata;
 
+/* device-private areas, for dma_contiguous_range_in_use() */
+static struct cma *cma_private[MAX_CMA_AREAS];
+static unsigned cma_private_count;
+
 static int __init cma_init_reserved_areas(void)
 {
 	struct cma_reserved *r = cma_reserved;
@@ -211,9 +217,11 @@ static int __init cma_init_reserved_areas(void)
 		struct cma *cma;
 		cma = cma_create_area(PFN_DOWN(r->start),
 					r->size >> PAGE_SHIFT);
-		if (!IS_ERR(cma))
+		if (!IS_ERR(cma)) {
 			dev_set_cma_area(r->dev, cma);
-		else
+			if (r->dev && cma_private_count < ARRAY_SIZE(cma_private))
+				cma_private[cma_private_count++] = cma;
+		} else
 			printk(KERN_ERR "%s() cma_create_area error for %ud\n",
 					__func__, i);
 	}
@@ -463,6 +471,98 @@ struct page *dma_alloc_from_contiguous(struct device *dev, int count,
 	if (!result)
 		result = __dma_alloc_from_contiguous(dev, count, align);
 	return result;
+}
+
+/**
+ * dma_contiguous_get_base() - physical start of a device's private area
+ * @dev:   Pointer to device which has its own area from
+ *         dma_declare_contiguous().
+ *
+ * For hardware that has to know at probe where its buffers will be.
+ * Returns 0 when the device has no private area.
+ */
+phys_addr_t dma_contiguous_get_base(struct device *dev)
+{
+	struct cma *cma = dev ? dev->cma_area : NULL;
+
+	if (!cma)
+		return 0;
+	return PFN_PHYS(cma->base_pfn);
+}
+
+/**
+ * dma_contiguous_claim() - allocate a device's private area at its start
+ * @dev:    Device with its own area from dma_declare_contiguous().
+ * @size:   Size the device was set up for at probe.
+ * @handle: Returns the bus address, always dma_contiguous_get_base(dev).
+ *
+ * For hardware whose buffer addresses were fixed at probe. When a page at
+ * the start of the area can't be migrated right now (pinned for a moment),
+ * the allocator moves on to a later slot; free that and try again a few
+ * times instead of failing. Sleeps; returns NULL on failure.
+ */
+void *dma_contiguous_claim(struct device *dev, size_t size,
+			   dma_addr_t *handle)
+{
+	phys_addr_t base = dma_contiguous_get_base(dev);
+	void *va;
+	int i;
+
+	if (!base)
+		return NULL;
+
+	for (i = 0; i < 5; i++) {
+		if (i)
+			msleep(100);
+		va = dma_alloc_coherent(dev, size, handle, GFP_KERNEL);
+		if (!va)
+			continue;
+		if (*handle == base) {
+			if (i)
+				pr_info("%s: %s claimed on try %d\n",
+					__func__, dev_name(dev), i + 1);
+			return va;
+		}
+		dma_free_coherent(dev, size, va, *handle);
+	}
+	pr_err("%s: %s: no 0x%x bytes at 0x%x\n", __func__, dev_name(dev),
+	       size, base);
+	return NULL;
+}
+EXPORT_SYMBOL(dma_contiguous_claim);
+
+/**
+ * dma_contiguous_range_in_use() - is a range allocated in a private area
+ * @start: Physical start of the range.
+ * @size:  Size of the range in bytes.
+ *
+ * True when the whole range lies inside one device-private area and is
+ * currently allocated from it, i.e. belongs to that device's driver and
+ * not to the page allocator. Media drivers that check user-supplied
+ * physical addresses against the media regions accept such ranges, as
+ * they accept the fixed carve-outs.
+ */
+bool dma_contiguous_range_in_use(phys_addr_t start, size_t size)
+{
+	unsigned long pfn = PFN_DOWN(start);
+	unsigned long end = PFN_UP(start + size);
+	unsigned i;
+
+	if (!size || start + size <= start)
+		return false;
+
+	for (i = 0; i < cma_private_count; i++) {
+		struct cma *cma = cma_private[i];
+		unsigned long p;
+
+		if (pfn < cma->base_pfn || end > cma->base_pfn + cma->count)
+			continue;
+		for (p = pfn; p < end; p++)
+			if (!test_bit(p - cma->base_pfn, cma->bitmap))
+				return false;
+		return true;
+	}
+	return false;
 }
 
 /**

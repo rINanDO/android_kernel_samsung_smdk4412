@@ -825,4 +825,9 @@ extern int _dqbuf_dmabuf(struct fimc_control *ctrl, struct vb2_buffer *vb,
 		struct v4l2_buffer *b);
 #endif
 
+#ifdef CONFIG_USE_FIMC2_CMA
+extern int fimc2_cma_claim(struct fimc_control *ctrl);
+extern void fimc2_cma_put(struct fimc_control *ctrl);
+#endif
+
 #endif /* __FIMC_H */

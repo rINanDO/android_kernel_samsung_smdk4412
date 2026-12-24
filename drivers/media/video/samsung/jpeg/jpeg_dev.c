@@ -33,6 +33,8 @@
 #include <linux/vmalloc.h>
 #include <asm/page.h>
 #include <linux/sched.h>
+#include <linux/dma-mapping.h>
+#include <linux/workqueue.h>
 
 #include <plat/regs_jpeg.h>
 #include <mach/irqs.h>
@@ -55,6 +57,54 @@
 struct jpeg_control *jpeg_ctrl;
 static struct device *jpeg_pm;
 
+#ifdef CONFIG_USE_JPEG_CMA
+#define JPEG_CMA_SIZE		(CONFIG_VIDEO_SAMSUNG_MEMSIZE_JPEG * SZ_1K)
+/* keep the area a while after the last close, as for the MFC */
+#define JPEG_CMA_RELEASE_DELAY	(10 * HZ)
+
+static struct device *jpeg_dev;
+static void *jpeg_cma_vaddr;
+static dma_addr_t jpeg_cma_dma;
+
+static void jpeg_cma_release(struct work_struct *work);
+static DECLARE_DELAYED_WORK(jpeg_cma_release_work, jpeg_cma_release);
+
+/* jpeg_ctrl->lock held */
+static int jpeg_cma_claim(void)
+{
+	cancel_delayed_work(&jpeg_cma_release_work);
+	if (jpeg_cma_vaddr)
+		return 0;
+
+	jpeg_cma_vaddr = dma_contiguous_claim(jpeg_dev, JPEG_CMA_SIZE,
+					      &jpeg_cma_dma);
+	if (!jpeg_cma_vaddr) {
+		jpeg_err("failed to claim the JPEG memory\n");
+		return -ENOMEM;
+	}
+	if (jpeg_cma_dma != jpeg_ctrl->mem.base) {
+		jpeg_err("JPEG CMA at 0x%x, expected 0x%x\n",
+			 jpeg_cma_dma, jpeg_ctrl->mem.base);
+		dma_free_coherent(jpeg_dev, JPEG_CMA_SIZE, jpeg_cma_vaddr,
+				  jpeg_cma_dma);
+		jpeg_cma_vaddr = NULL;
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void jpeg_cma_release(struct work_struct *work)
+{
+	mutex_lock(&jpeg_ctrl->lock);
+	if (atomic_read(&jpeg_ctrl->in_use) == 0 && jpeg_cma_vaddr) {
+		dma_free_coherent(jpeg_dev, JPEG_CMA_SIZE, jpeg_cma_vaddr,
+				  jpeg_cma_dma);
+		jpeg_cma_vaddr = NULL;
+	}
+	mutex_unlock(&jpeg_ctrl->lock);
+}
+#endif
+
 static int jpeg_open(struct inode *inode, struct file *file)
 {
 	int ret;
@@ -68,6 +118,11 @@ static int jpeg_open(struct inode *inode, struct file *file)
 		ret = -EBUSY;
 		goto resource_busy;
 	} else {
+#ifdef CONFIG_USE_JPEG_CMA
+		ret = jpeg_cma_claim();
+		if (ret)
+			goto resource_busy;
+#endif
 		atomic_inc(&jpeg_ctrl->in_use);
 		jpeg_info("jpeg driver opened.\n");
 	}
@@ -98,7 +153,15 @@ resource_busy:
 
 static int jpeg_release(struct inode *inode, struct file *file)
 {
+#ifdef CONFIG_USE_JPEG_CMA
+	mutex_lock(&jpeg_ctrl->lock);
+	if (atomic_dec_and_test(&jpeg_ctrl->in_use))
+		schedule_delayed_work(&jpeg_cma_release_work,
+				      JPEG_CMA_RELEASE_DELAY);
+	mutex_unlock(&jpeg_ctrl->lock);
+#else
 	atomic_dec(&jpeg_ctrl->in_use);
+#endif
 
 	jpeg_mem_free();
 
@@ -246,6 +309,16 @@ int jpeg_mmap(struct file *filp, struct vm_area_struct *vma)
 	int		ret;
 
 	size = vma->vm_end - vma->vm_start;
+#ifdef CONFIG_USE_JPEG_CMA
+	/*
+	 * libs5pjpeg maps JPEG_TOTAL_BUF_SIZE (32 MB, for 8 MP) whatever the
+	 * region size, and doesn't check for failure. Map only the JPEG area
+	 * itself: the rest of the mapping stays empty and faults, instead of
+	 * exposing the pages after the area.
+	 */
+	if (size > JPEG_CMA_SIZE)
+		size = JPEG_CMA_SIZE;
+#endif
 
 	vma->vm_flags |= VM_RESERVED | VM_IO;
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
@@ -387,6 +460,9 @@ static int jpeg_probe(struct platform_device *pdev)
 		ret = -ENOENT;
 		goto err_clk;
 	}
+#ifdef CONFIG_USE_JPEG_CMA
+	jpeg_dev = &pdev->dev;
+#endif
 	ret = jpeg_init_mem(&pdev->dev, &jpeg_ctrl->mem.base);
 	if (ret != 0) {
 		jpeg_err("failed to init. jpeg mem");

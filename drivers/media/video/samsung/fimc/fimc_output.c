@@ -1727,6 +1727,14 @@ int fimc_reqbufs_output(void *fh, struct v4l2_requestbuffers *b)
 	} else {
 		/* initialize source buffers */
 		if (b->memory == V4L2_MEMORY_MMAP) {
+#ifdef CONFIG_USE_FIMC2_CMA
+			/* FIMC2's area is only claimed for capture buffers */
+			if (ctrl->id == 2) {
+				fimc_err("%s: FIMC2 output needs USERPTR\n",
+					 __func__);
+				return -EINVAL;
+			}
+#endif
 			ret = fimc_outdev_set_src_buf(ctrl, ctx);
 			ctx->overlay.req_idx = FIMC_MMAP_IDX;
 			if (ret)

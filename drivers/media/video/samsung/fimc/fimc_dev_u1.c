@@ -27,6 +27,13 @@
 #include <linux/memory.h>
 #include <linux/ctype.h>
 #include <linux/workqueue.h>
+
+#ifdef CONFIG_USE_FIMC0_CMA
+#define FIMC0_CMA_SIZE		(CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC0 * SZ_1K)
+#endif
+#ifdef CONFIG_USE_FIMC2_CMA
+#define FIMC2_CMA_SIZE		(CONFIG_VIDEO_SAMSUNG_MEMSIZE_FIMC2 * SZ_1K)
+#endif
 #include <plat/clock.h>
 #if defined(CONFIG_CMA)
 #include <linux/cma.h>
@@ -43,6 +50,9 @@
 #include <linux/delay.h>
 
 #include "fimc.h"
+#include <linux/dma-mapping.h>
+#include <linux/dma-contiguous.h>
+#include <linux/workqueue.h>
 
 char buf[32];
 struct fimc_global *fimc_dev;
@@ -591,6 +601,27 @@ struct fimc_control *fimc_register_controller(struct platform_device *pdev)
 
 	/* CMA */
 		sprintf(ctrl->cma_name, "%s%d", FIMC_CMA_NAME, ctrl->id);
+#ifdef CONFIG_USE_FIMC0_CMA
+	if (id == 0) {
+		/* movable area: claimed in fimc_open(), not here */
+		ctrl->mem.base = dma_contiguous_get_base(ctrl->dev);
+		ctrl->mem.size = ctrl->mem.base ? FIMC0_CMA_SIZE : 0;
+		if (!ctrl->mem.base)
+			fimc_err("%s: no CMA area for FIMC0\n", __func__);
+	} else
+#endif
+#ifdef CONFIG_USE_FIMC2_CMA
+	if (id == 2) {
+		/* movable area: claimed in fimc_reqbufs_capture() */
+		ctrl->mem.base = dma_contiguous_get_base(ctrl->dev);
+		ctrl->mem.size = ctrl->mem.base ? FIMC2_CMA_SIZE : 0;
+		if (!ctrl->mem.base)
+			fimc_err("%s: no CMA area for FIMC2\n", __func__);
+	} else
+#endif
+#if defined(CONFIG_USE_FIMC0_CMA) || defined(CONFIG_USE_FIMC2_CMA)
+	{
+#endif
 	err = cma_info(&mem_info, ctrl->dev, 0);
 	fimc_info1("%s : [cma_info] start_addr : 0x%x, end_addr : 0x%x, "
 			"total_size : 0x%x, free_size : 0x%x\n",
@@ -605,6 +636,9 @@ struct fimc_control *fimc_register_controller(struct platform_device *pdev)
 		ctrl->mem.base = (dma_addr_t)cma_alloc
 			(ctrl->dev, ctrl->cma_name, (size_t)ctrl->mem.size, 0);
 	}
+#if defined(CONFIG_USE_FIMC0_CMA) || defined(CONFIG_USE_FIMC2_CMA)
+	}
+#endif
 	printk(KERN_INFO "ctrl->mem.size = 0x%x\n", ctrl->mem.size);
 	printk(KERN_INFO "ctrl->mem.base = 0x%x\n", ctrl->mem.base);
 
@@ -1124,6 +1158,130 @@ void fimc_get_nv12t_size(int img_hres, int img_vres,
 
 }
 
+#ifdef CONFIG_USE_FIMC0_CMA
+/* keep the area a while after the last close, as for the MFC */
+#define FIMC0_CMA_RELEASE_DELAY	(10 * HZ)
+
+static void *fimc0_cma_vaddr;
+static dma_addr_t fimc0_cma_dma;
+
+static void fimc0_cma_release(struct work_struct *work);
+static DECLARE_DELAYED_WORK(fimc0_cma_release_work, fimc0_cma_release);
+
+/* claims the capture buffers of FIMC0; ctrl->lock held */
+static int fimc0_cma_claim(struct fimc_control *ctrl)
+{
+	cancel_delayed_work(&fimc0_cma_release_work);
+	if (fimc0_cma_vaddr)
+		return 0;
+
+	fimc0_cma_vaddr = dma_contiguous_claim(ctrl->dev, FIMC0_CMA_SIZE,
+					       &fimc0_cma_dma);
+	if (!fimc0_cma_vaddr) {
+		fimc_err("FIMC0: failed to claim the capture memory\n");
+		return -ENOMEM;
+	}
+	if (fimc0_cma_dma != ctrl->mem.base) {
+		fimc_err("FIMC0: CMA at 0x%x, expected 0x%x\n",
+			 fimc0_cma_dma, ctrl->mem.base);
+		dma_free_coherent(ctrl->dev, FIMC0_CMA_SIZE, fimc0_cma_vaddr,
+				  fimc0_cma_dma);
+		fimc0_cma_vaddr = NULL;
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void fimc0_cma_release(struct work_struct *work)
+{
+	struct fimc_control *ctrl = get_fimc_ctrl(0);
+
+	mutex_lock(&ctrl->lock);
+	if (atomic_read(&ctrl->in_use) == 0 && fimc0_cma_vaddr) {
+		dma_free_coherent(ctrl->dev, FIMC0_CMA_SIZE, fimc0_cma_vaddr,
+				  fimc0_cma_dma);
+		fimc0_cma_vaddr = NULL;
+	}
+	mutex_unlock(&ctrl->lock);
+}
+#endif
+
+#ifdef CONFIG_USE_FIMC2_CMA
+/*
+ * FIMC2 stays open all the time (the composer uses it for memory to memory
+ * conversion with its own buffers), so its area isn't tied to open/close:
+ * it is claimed when capture buffers are requested (camera recording) and
+ * given back 10 s after they are freed.
+ */
+#define FIMC2_CMA_RELEASE_DELAY	(10 * HZ)
+
+static void *fimc2_cma_vaddr;
+static dma_addr_t fimc2_cma_dma;
+static bool fimc2_cma_busy;
+
+static void fimc2_cma_release(struct work_struct *work);
+static DECLARE_DELAYED_WORK(fimc2_cma_release_work, fimc2_cma_release);
+
+/* ctrl->lock not held */
+int fimc2_cma_claim(struct fimc_control *ctrl)
+{
+	int ret = 0;
+
+	mutex_lock(&ctrl->lock);
+	fimc2_cma_busy = true;
+	cancel_delayed_work(&fimc2_cma_release_work);
+	if (fimc2_cma_vaddr)
+		goto out;
+
+	fimc2_cma_vaddr = dma_contiguous_claim(ctrl->dev, FIMC2_CMA_SIZE,
+					       &fimc2_cma_dma);
+	if (!fimc2_cma_vaddr) {
+		fimc_err("FIMC2: failed to claim the capture memory\n");
+		ret = -ENOMEM;
+	} else if (fimc2_cma_dma != ctrl->mem.base) {
+		fimc_err("FIMC2: CMA at 0x%x, expected 0x%x\n",
+			 fimc2_cma_dma, ctrl->mem.base);
+		dma_free_coherent(ctrl->dev, FIMC2_CMA_SIZE, fimc2_cma_vaddr,
+				  fimc2_cma_dma);
+		fimc2_cma_vaddr = NULL;
+		ret = -ENOMEM;
+	} else {
+		fimc_warn("FIMC2: capture memory claimed\n");
+	}
+	if (ret)
+		fimc2_cma_busy = false;
+out:
+	mutex_unlock(&ctrl->lock);
+	return ret;
+}
+
+/* the capture buffers are gone; ctrl->lock not held */
+void fimc2_cma_put(struct fimc_control *ctrl)
+{
+	mutex_lock(&ctrl->lock);
+	if (fimc2_cma_busy) {
+		fimc2_cma_busy = false;
+		schedule_delayed_work(&fimc2_cma_release_work,
+				      FIMC2_CMA_RELEASE_DELAY);
+	}
+	mutex_unlock(&ctrl->lock);
+}
+
+static void fimc2_cma_release(struct work_struct *work)
+{
+	struct fimc_control *ctrl = get_fimc_ctrl(2);
+
+	mutex_lock(&ctrl->lock);
+	if (!fimc2_cma_busy && fimc2_cma_vaddr) {
+		dma_free_coherent(ctrl->dev, FIMC2_CMA_SIZE, fimc2_cma_vaddr,
+				  fimc2_cma_dma);
+		fimc2_cma_vaddr = NULL;
+		fimc_warn("FIMC2: capture memory released\n");
+	}
+	mutex_unlock(&ctrl->lock);
+}
+#endif
+
 static int fimc_open(struct file *filp)
 {
 	struct fimc_control *ctrl;
@@ -1157,6 +1315,15 @@ static int fimc_open(struct file *filp)
 	}
 
 	if (in_use == 1) {
+#ifdef CONFIG_USE_FIMC0_CMA
+		if (ctrl->id == 0) {
+			ret = fimc0_cma_claim(ctrl);
+			if (ret) {
+				kfree(prv_data);
+				goto kzalloc_err;
+			}
+		}
+#endif
 #if (!defined(CONFIG_EXYNOS_DEV_PD) || !defined(CONFIG_PM_RUNTIME))
 		if (pdata->clk_on)
 			pdata->clk_on(to_platform_device(ctrl->dev),
@@ -1367,6 +1534,10 @@ static int fimc_release(struct file *filp)
 		}
 		kfree(ctrl->cap);
 		ctrl->cap = NULL;
+#ifdef CONFIG_USE_FIMC2_CMA
+		if (ctrl->id == 2)
+			fimc2_cma_put(ctrl);
+#endif
 	}
 
 #if (defined(CONFIG_EXYNOS_DEV_PD) && defined(CONFIG_PM_RUNTIME))
@@ -1391,6 +1562,11 @@ static int fimc_release(struct file *filp)
 	fimc_warn("FIMC%d %d released.\n",
 			ctrl->id, atomic_read(&ctrl->in_use));
 
+#ifdef CONFIG_USE_FIMC0_CMA
+	if (ctrl->id == 0 && atomic_read(&ctrl->in_use) == 0)
+		schedule_delayed_work(&fimc0_cma_release_work,
+				      FIMC0_CMA_RELEASE_DELAY);
+#endif
 	return 0;
 }
 

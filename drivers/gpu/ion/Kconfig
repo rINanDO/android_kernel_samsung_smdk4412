@@ -22,6 +22,15 @@ config ION_EXYNOS_CONTIGHEAP_SIZE
 	depends on ION_EXYNOS && CMA
 	default 45056
 
+config ION_EXYNOS_CONTIGHEAP_CMA
+	bool "EXYNOS_CONTIG_HEAP from a movable CMA area"
+	depends on ION_EXYNOS && DMA_CMA
+	default n
+	help
+	  Buffers of the contiguous heap are taken from a movable CMA area
+	  of CONFIG_ION_EXYNOS_CONTIGHEAP_SIZE when they are allocated: apps
+	  can use the part of the area that holds no buffers.
+
 config ION_EXYNOS_CONTIGHEAP_DEBUG
 	bool "Debug message for allocation, free of CONTIGHEAP"
 	depends on ION_EXYNOS && CMA

@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
+#include <linux/dma-mapping.h>
 #include <mach/map.h>
 
 static struct resource s5p_jpeg_resource[] = {
@@ -26,10 +27,20 @@ static struct resource s5p_jpeg_resource[] = {
 	}
 };
 
+#ifdef CONFIG_USE_JPEG_CMA
+static u64 s5p_jpeg_dma_mask = DMA_BIT_MASK(32);
+#endif
+
 struct platform_device s5p_device_jpeg = {
 	.name             = "s5p-jpeg",
 	.id               = -1,
 	.num_resources    = ARRAY_SIZE(s5p_jpeg_resource),
 	.resource         = s5p_jpeg_resource,
+#ifdef CONFIG_USE_JPEG_CMA
+	.dev		  = {
+		.dma_mask		= &s5p_jpeg_dma_mask,
+		.coherent_dma_mask	= DMA_BIT_MASK(32),
+	},
+#endif
 };
 EXPORT_SYMBOL(s5p_device_jpeg);

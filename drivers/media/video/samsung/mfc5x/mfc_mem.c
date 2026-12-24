@@ -13,6 +13,7 @@
 
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <linux/dma-contiguous.h>
 #include <linux/slab.h>
 
 #ifdef CONFIG_ARCH_EXYNOS4
@@ -733,7 +734,30 @@ int mfc_init_mem_mgr(struct mfc_dev *dev)
 		dev->mem_infos[0].size = size;
 		dev->mem_infos[0].addr = cma_get_virt(base[0], size, 0);
 	} else if (dev->mem_ports == 2) {
-#if defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
+#if defined(CONFIG_USE_MFC_CMA) && !defined(CONFIG_MACH_Q1_BD)
+		/*
+		 * Both ports live in the MFC's movable CMA area, port A first.
+		 * It is only claimed while an instance is open (mfc_open()),
+		 * so nothing may touch it before.
+		 */
+		phys_addr_t cma_base = dma_contiguous_get_base(dev->device);
+
+		if (!cma_base) {
+			mfc_err("no CMA area for the MFC\n");
+			return -ENOMEM;
+		}
+		cma_infos[0].lower_bound = cma_base;
+		cma_infos[0].upper_bound = cma_base + MFC_MEMSIZE_PORT_A;
+		cma_infos[0].total_size  = MFC_MEMSIZE_PORT_A;
+		cma_infos[0].free_size   = MFC_MEMSIZE_PORT_A;
+		cma_infos[0].count   = 1;
+		cma_infos[1].lower_bound = cma_base + MFC_MEMSIZE_PORT_A;
+		cma_infos[1].upper_bound = cma_base + MFC_MEMSIZE_PORT_A +
+					   MFC_MEMSIZE_PORT_B;
+		cma_infos[1].total_size  = MFC_MEMSIZE_PORT_B;
+		cma_infos[1].free_size   = MFC_MEMSIZE_PORT_B;
+		cma_infos[1].count   = 1;
+#elif defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
 		/* for MFC0:A */
 		cma_infos[0].lower_bound = 0x67200000;
 		cma_infos[0].upper_bound = 0x68400000;
@@ -775,6 +799,8 @@ int mfc_init_mem_mgr(struct mfc_dev *dev)
 #else
 #if defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
 		base[0] = cma_index ? 0x68400000 : 0x67200000;
+#elif defined(CONFIG_USE_MFC_CMA)
+		base[0] = cma_infos[cma_index].lower_bound;
 #else
 		base[0] = cma_alloc(dev->device, cma_index ? "B" : "A", size, ALIGN_128KB);
 #endif
@@ -786,7 +812,7 @@ int mfc_init_mem_mgr(struct mfc_dev *dev)
 
 		dev->mem_infos[0].base = base[0];
 		dev->mem_infos[0].size = size;
-#if defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
+#if defined(CONFIG_USE_MFC_CMA)
 		dev->mem_infos[0].addr = phys_to_virt(base[0]);
 #else
 		dev->mem_infos[0].addr = cma_get_virt(base[0], size, 0);
@@ -810,6 +836,8 @@ int mfc_init_mem_mgr(struct mfc_dev *dev)
 #else
 #if defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
 		base[1] = cma_index ? 0x68400000 : 0x67200000;
+#elif defined(CONFIG_USE_MFC_CMA)
+		base[1] = cma_infos[cma_index].lower_bound;
 #else
 		base[1] = cma_alloc(dev->device, cma_index ? "B" : "A", size, ALIGN_128KB);
 #endif
@@ -822,7 +850,7 @@ int mfc_init_mem_mgr(struct mfc_dev *dev)
 
 		dev->mem_infos[1].base = base[1];
 		dev->mem_infos[1].size = size;
-#if defined(CONFIG_USE_MFC_CMA) && defined(CONFIG_MACH_Q1_BD)
+#if defined(CONFIG_USE_MFC_CMA)
 		dev->mem_infos[1].addr = phys_to_virt(base[1]);
 #else
 		dev->mem_infos[1].addr = cma_get_virt(base[1], size, 0);

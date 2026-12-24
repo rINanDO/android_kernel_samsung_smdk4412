@@ -28,6 +28,7 @@
 #include <linux/sched.h>
 #include <linux/firmware.h>
 #include <linux/proc_fs.h>
+#include <linux/workqueue.h>
 #ifdef CONFIG_PM_RUNTIME
 #include <linux/clk.h>
 #endif
@@ -198,6 +199,38 @@ static int get_free_inst_id(struct mfc_dev *dev)
 	return slot;
 }
 
+#ifdef CONFIG_USE_MFC_CMA
+/*
+ * Keep the area this long after the last close: apps open and close the
+ * codec several times in a row when they probe it, and each claim has to
+ * migrate the pages of 54 MB.
+ */
+#define MFC_CMA_RELEASE_DELAY	(10 * HZ)
+
+static void mfc_cma_release(struct work_struct *work);
+static DECLARE_DELAYED_WORK(mfc_cma_release_work, mfc_cma_release);
+
+/* gives the area back to the page allocator; mfcdev->lock held */
+static void mfc_cma_free_locked(void)
+{
+	if (atomic_read(&mfcdev->inst_cnt) != 0 || !mfcdev->cma_vaddr)
+		return;
+
+	dma_free_coherent(mfcdev->device, MFC_CMA_SIZE, mfcdev->cma_vaddr,
+			mfcdev->cma_dma_addr);
+	printk(KERN_INFO "%s: size 0x%x, base 0x%x\n", __func__,
+			(int)MFC_CMA_SIZE, (int)mfcdev->cma_dma_addr);
+	mfcdev->cma_vaddr = NULL;
+}
+
+static void mfc_cma_release(struct work_struct *work)
+{
+	mutex_lock(&mfcdev->lock);
+	mfc_cma_free_locked();
+	mutex_unlock(&mfcdev->lock);
+}
+#endif
+
 static int mfc_open(struct inode *inode, struct file *file)
 {
 	struct mfc_inst_ctx *mfc_ctx;
@@ -214,13 +247,29 @@ static int mfc_open(struct inode *inode, struct file *file)
 	mutex_lock(&mfcdev->lock);
 
 #ifdef CONFIG_USE_MFC_CMA
-	if (atomic_read(&mfcdev->inst_cnt) == 0) {
-		size_t size = 0x02800000;
-		mfcdev->cma_vaddr = dma_alloc_coherent(mfcdev->device, size,
-						&mfcdev->cma_dma_addr, 0);
+	/*
+	 * A pending release finds inst_cnt > 0 after this open and keeps the
+	 * area; it can't be waited for here, as it takes mfcdev->lock.
+	 */
+	cancel_delayed_work(&mfc_cma_release_work);
+	if (atomic_read(&mfcdev->inst_cnt) == 0 && !mfcdev->cma_vaddr) {
+		size_t size = MFC_CMA_SIZE;
+		mfcdev->cma_vaddr = dma_contiguous_claim(mfcdev->device, size,
+						&mfcdev->cma_dma_addr);
 		if (!mfcdev->cma_vaddr) {
 			printk(KERN_ERR "%s: dma_alloc_coherent returns "
 						"-ENOMEM\n", __func__);
+			mutex_unlock(&mfcdev->lock);
+			return -ENOMEM;
+		}
+		/* the ports were set up at probe for the start of the area */
+		if (mfcdev->cma_dma_addr != mfc_mem_base(0)) {
+			printk(KERN_ERR "%s: MFC CMA at 0x%x, expected 0x%x\n",
+				__func__, (int)mfcdev->cma_dma_addr,
+				(int)mfc_mem_base(0));
+			dma_free_coherent(mfcdev->device, size,
+				mfcdev->cma_vaddr, mfcdev->cma_dma_addr);
+			mfcdev->cma_vaddr = NULL;
 			mutex_unlock(&mfcdev->lock);
 			return -ENOMEM;
 		}
@@ -411,15 +460,6 @@ err_inst_cnt:
 #endif
 err_start_hw:
 	if (atomic_read(&mfcdev->inst_cnt) == 0) {
-#ifdef CONFIG_USE_MFC_CMA
-		size_t size = 0x02800000;
-		dma_free_coherent(mfcdev->device, size, mfcdev->cma_vaddr,
-							mfcdev->cma_dma_addr);
-		printk(KERN_INFO "%s[%d] size 0x%x, vaddr 0x%x, base 0x0%x\n",
-				__func__, __LINE__, (int)size,
-				(int) mfcdev->cma_vaddr,
-				(int)mfcdev->cma_dma_addr);
-#endif
 		if (mfc_power_off() < 0)
 			mfc_err("power disable failed\n");
 	}
@@ -431,6 +471,10 @@ err_pwr_enable:
 
 err_fw_state:
 #ifdef CONFIG_EXYNOS_CONTENT_PATH_PROTECTION
+#endif
+#ifdef CONFIG_USE_MFC_CMA
+	/* the hardware is off again: give the area back */
+	mfc_cma_free_locked();
 #endif
 	mutex_unlock(&mfcdev->lock);
 
@@ -586,15 +630,9 @@ static int mfc_release(struct inode *inode, struct file *file)
 err_pwr_disable:
 
 #ifdef CONFIG_USE_MFC_CMA
-	if (atomic_read(&mfcdev->inst_cnt) == 0) {
-		size_t size = 0x02800000;
-		dma_free_coherent(mfcdev->device, size, mfcdev->cma_vaddr,
-					mfcdev->cma_dma_addr);
-		printk(KERN_INFO "%s[%d] size 0x%x, vaddr 0x%x, base 0x0%x\n",
-				__func__, __LINE__, (int)size,
-				(int) mfcdev->cma_vaddr,
-				(int)mfcdev->cma_dma_addr);
-	}
+	if (atomic_read(&mfcdev->inst_cnt) == 0 && mfcdev->cma_vaddr)
+		schedule_delayed_work(&mfc_cma_release_work,
+				MFC_CMA_RELEASE_DELAY);
 #endif
 	mutex_unlock(&dev->lock);
 	return ret;
@@ -1412,6 +1450,18 @@ static void mfc_firmware_request_complete_handler(const struct firmware *fw,
 	if (fw != NULL) {
 		mfcdev->fw.info = fw;
 
+#ifdef CONFIG_USE_MFC_CMA
+		/*
+		 * The memory belongs to apps until the first open claims it.
+		 * Exynos4210 reloads the firmware on each first open anyway.
+		 */
+		if (soc_is_exynos4210()) {
+			mfcdev->fw.state = 1;
+			mfcdev->fw.requesting = 0;
+			printk(KERN_INFO "MFC F/W ready, loaded on first open (size: %d)\n", fw->size);
+			return;
+		}
+#endif
 		mfcdev->fw.state = mfc_load_firmware(mfcdev->fw.info->data,
 				mfcdev->fw.info->size);
 		if (mfcdev->fw.state)

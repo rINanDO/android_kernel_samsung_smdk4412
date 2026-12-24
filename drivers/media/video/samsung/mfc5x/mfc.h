@@ -71,6 +71,9 @@
 #define MFC_MEMSIZE_PORT_B	0x2000000
 #endif
 
+/* movable CMA area that holds both ports, claimed while instances are open */
+#define MFC_CMA_SIZE		(MFC_MEMSIZE_PORT_A + MFC_MEMSIZE_PORT_B)
+
 #endif
 
 #endif

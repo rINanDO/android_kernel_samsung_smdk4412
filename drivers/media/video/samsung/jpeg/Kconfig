@@ -9,6 +9,14 @@ config VIDEO_JPEG
 	---help---
 	  This is a JPEG for Samsung S5PV210 or S5PV310
 
+config USE_JPEG_CMA
+	bool "Claim the JPEG memory only while the device is open"
+	depends on VIDEO_JPEG && DMA_CMA
+	default n
+	help
+	  The JPEG region becomes a movable CMA area: apps can use it while
+	  the device is closed.
+
 config VIDEO_JPEG_DEBUG
 	bool "print JPEG debug message"
 	depends on VIDEO_JPEG

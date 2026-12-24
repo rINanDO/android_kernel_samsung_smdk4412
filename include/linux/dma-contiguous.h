@@ -77,10 +77,30 @@ struct page *dma_alloc_from_contiguous(struct device *dev, int count,
 				       unsigned int order);
 bool dma_release_from_contiguous(struct device *dev, struct page *pages,
 				 int count);
+phys_addr_t dma_contiguous_get_base(struct device *dev);
+void *dma_contiguous_claim(struct device *dev, size_t size,
+			   dma_addr_t *handle);
+bool dma_contiguous_range_in_use(phys_addr_t start, size_t size);
 
 #else
 
 #define MAX_CMA_AREAS	(0)
+
+static inline phys_addr_t dma_contiguous_get_base(struct device *dev)
+{
+	return 0;
+}
+
+static inline bool dma_contiguous_range_in_use(phys_addr_t start, size_t size)
+{
+	return false;
+}
+
+static inline void *dma_contiguous_claim(struct device *dev, size_t size,
+					 dma_addr_t *handle)
+{
+	return NULL;
+}
 
 static inline void dma_contiguous_reserve(phys_addr_t limit) { }
 

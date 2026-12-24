@@ -15,6 +15,23 @@ config USE_FIMC_CMA
 
 	  If unsure, say "n".
 
+config USE_FIMC2_CMA
+	bool "Claim the FIMC2 (camera recording) memory only while recording"
+	depends on VIDEO_FIMC && DMA_CMA && CPU_EXYNOS4210
+	default n
+	help
+	  The FIMC2 region becomes a movable CMA area: apps can use it while
+	  no capture buffers are requested on FIMC2. Output (memory to
+	  memory) users must pass their own buffers (USERPTR).
+
+config USE_FIMC0_CMA
+	bool "Claim the FIMC0 (camera capture) memory only while it is open"
+	depends on VIDEO_FIMC && DMA_CMA && CPU_EXYNOS4210
+	default n
+	help
+	  The FIMC0 region becomes a movable CMA area: apps can use it while
+	  the camera is closed.
+
 choice
 depends on VIDEO_FIMC
 prompt "Select CSC Range config"
