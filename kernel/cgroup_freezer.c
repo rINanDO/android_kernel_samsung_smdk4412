@@ -186,6 +186,23 @@ static int freezer_can_attach_task(struct cgroup *cgrp, struct task_struct *tsk)
 	return cgroup_freezing(tsk) ? -EBUSY : 0;
 }
 
+/*
+ * Android's system_server freezes cached app processes, which run as other
+ * users. Allow that for CAP_SYS_NICE, like the cpu cgroup does.
+ */
+static int freezer_allow_attach(struct cgroup *cgrp, struct task_struct *tsk)
+{
+	const struct cred *cred = current_cred(), *tcred;
+
+	tcred = __task_cred(tsk);
+
+	if ((current != tsk) && !capable(CAP_SYS_NICE) &&
+	    cred->euid != tcred->uid && cred->euid != tcred->suid)
+		return -EACCES;
+
+	return 0;
+}
+
 static void freezer_fork(struct cgroup_subsys *ss, struct task_struct *task)
 {
 	struct freezer *freezer;
@@ -209,10 +226,12 @@ static void freezer_fork(struct cgroup_subsys *ss, struct task_struct *task)
 		return;
 
 	spin_lock_irq(&freezer->lock);
-	BUG_ON(freezer->state == CGROUP_FROZEN);
-
-	/* Locking avoids race with FREEZING -> THAWED transitions. */
-	if (freezer->state == CGROUP_FREEZING)
+	/*
+	 * A killed task leaves the refrigerator while its cgroup is still
+	 * frozen (see __refrigerator()), so FROZEN is possible here too.
+	 * Locking avoids race with FREEZING -> THAWED transitions.
+	 */
+	if (freezer->state != CGROUP_THAWED)
 		freeze_task(task);
 	spin_unlock_irq(&freezer->lock);
 }
@@ -231,17 +250,31 @@ static void update_if_frozen(struct cgroup *cgroup,
 	cgroup_iter_start(cgroup, &it);
 	while ((task = cgroup_iter_next(cgroup, &it))) {
 		ntotal++;
-		if (freezing(task) && frozen(task))
+		/*
+		 * Tasks sleeping in freezable_schedule() (futex, epoll, binder)
+		 * have PF_FREEZER_SKIP set and enter the refrigerator before
+		 * returning to user space, so count them as frozen like
+		 * upstream does since 3.7. Otherwise any app thread waiting on
+		 * a futex keeps the cgroup in FREEZING forever.
+		 */
+		if (freezing(task) && (frozen(task) ||
+				       freezer_should_skip(task) ||
+				       task_is_stopped_or_traced(task)))
 			nfrozen++;
 	}
 
+	/*
+	 * A frozen task that gets SIGKILL leaves the refrigerator to exit
+	 * while the cgroup is still marked frozen, so the counts don't have
+	 * to match anymore: fall back to FREEZING instead of BUG().
+	 */
 	if (old_state == CGROUP_THAWED) {
-		BUG_ON(nfrozen > 0);
+		WARN_ON_ONCE(nfrozen > 0);
 	} else if (old_state == CGROUP_FREEZING) {
 		if (nfrozen == ntotal)
 			freezer->state = CGROUP_FROZEN;
-	} else { /* old_state == CGROUP_FROZEN */
-		BUG_ON(nfrozen != ntotal);
+	} else if (nfrozen != ntotal) { /* old_state == CGROUP_FROZEN */
+		freezer->state = CGROUP_FREEZING;
 	}
 
 	cgroup_iter_end(cgroup, &it);
@@ -381,6 +414,7 @@ struct cgroup_subsys freezer_subsys = {
 	.populate	= freezer_populate,
 	.subsys_id	= freezer_subsys_id,
 	.can_attach	= freezer_can_attach,
+	.allow_attach	= freezer_allow_attach,
 	.can_attach_task = freezer_can_attach_task,
 	.pre_attach	= NULL,
 	.attach_task	= NULL,

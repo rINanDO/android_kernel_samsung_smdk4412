@@ -60,12 +60,29 @@ bool __refrigerator(bool check_kthr_stop)
 	pr_debug("%s entered refrigerator\n", current->comm);
 
 	for (;;) {
-		set_current_state(TASK_UNINTERRUPTIBLE);
+		/*
+		 * Killable, so a SIGKILL wakes a task frozen by the cgroup
+		 * freezer. Android freezes cached apps there, and the
+		 * low-memory killer kills exactly those apps; a task that
+		 * stayed frozen after SIGKILL would never free its memory.
+		 * PF_EXITING: once the SIGKILL is dequeued, the exit path
+		 * must not freeze the task again.
+		 * During system suspend a killed task stays frozen as before
+		 * (and must sleep uninterruptibly, or schedule() would return
+		 * at once with the signal pending and spin).
+		 */
+		if (!pm_freezing && cgroup_freezing(current))
+			set_current_state(TASK_KILLABLE);
+		else
+			set_current_state(TASK_UNINTERRUPTIBLE);
 
 		spin_lock_irq(&freezer_lock);
 		current->flags |= PF_FROZEN;
 		if (!freezing(current) ||
-		    (check_kthr_stop && kthread_should_stop()))
+		    (check_kthr_stop && kthread_should_stop()) ||
+		    ((fatal_signal_pending(current) ||
+		      (current->flags & PF_EXITING)) &&
+		     !pm_freezing && cgroup_freezing(current)))
 			current->flags &= ~PF_FROZEN;
 		spin_unlock_irq(&freezer_lock);
 
